@@ -107,7 +107,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnAppUpdateBanner: TextView
     private lateinit var tvFooterInfo: TextView
 
-    private var appVersionName: String = "1.2.4"
+    private var appVersionName: String = "1.2.5"
     private var latestDownloadUrl: String? = null
     private var isCheckingUpdate = false
     private var autoDisconnectScheduled = false
@@ -155,9 +155,9 @@ class MainActivity : AppCompatActivity() {
         prefs = LauncherPrefs(this)
         hotUpdateManager = HotUpdateManager(this)
         appVersionName = try {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.2.4"
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.2.5"
         } catch (_: Exception) {
-            "1.2.4"
+            "1.2.5"
         }
         // Initialize proxyManager FIRST so LocalizationPatcher can route one-time bundles through Mihomo when active
         proxyManager = MihomoProxyManager(this, prefs) { status ->
