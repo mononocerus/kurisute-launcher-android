@@ -1,9 +1,6 @@
 package com.kurisute.launcher
 
 import android.annotation.SuppressLint
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -24,7 +21,6 @@ import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
-import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -98,14 +94,17 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnMute: TextView
     private lateinit var btnCheckUpdate: TextView
     private lateinit var btnBorderlessToggle: TextView
-    private lateinit var btnCopyDiag: TextView
+    private lateinit var btnClearCache: TextView
+    private lateinit var loadingBanner: TextView
     private lateinit var btnAppUpdateBanner: TextView
     private lateinit var tvFooterInfo: TextView
 
-    private var appVersionName: String = "1.2.0"
+    private var appVersionName: String = "1.2.1"
     private var latestDownloadUrl: String? = null
     private var isCheckingUpdate = false
     private var autoDisconnectScheduled = false
+    private var isPageLoading = false
+    private var isProxyStarting = false
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val autoDisconnectRunnable = Runnable {
@@ -138,20 +137,16 @@ class MainActivity : AppCompatActivity() {
         prefs = LauncherPrefs(this)
         hotUpdateManager = HotUpdateManager(this)
         appVersionName = try {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.2.0"
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.2.1"
         } catch (_: Exception) {
-            "1.2.0"
+            "1.2.1"
         }
-        DiagnosticsLog.log(
-            "App",
-            "Start v$appVersionName sdk=${Build.VERSION.SDK_INT} model=${Build.MANUFACTURER} ${Build.MODEL} " +
-                "zh=${prefs.isChinese} fps=${prefs.targetFps} scale=${prefs.renderScale} borderless=${prefs.borderlessEnabled} proxy=${prefs.proxyMode}"
-        )
         localizationPatcher = LocalizationPatcher(this, hotUpdateManager) { readyCount, activePatchLabel ->
             runOnUiThread {
                 lastReadyCount = readyCount
                 lastActivePatchLabel = activePatchLabel
                 updateStatusText()
+                updateLoadingBanner()
             }
         }
         lastReadyCount = localizationPatcher.getReadyCount()
@@ -166,8 +161,15 @@ class MainActivity : AppCompatActivity() {
         refreshMenuUi()
 
         if (prefs.proxyMode == "mihomo" && proxyManager.hasNodes()) {
+            isProxyStarting = true
+            updateLoadingBanner()
             lifecycleScope.launch {
-                proxyManager.enableLoginProxy("启动登录")
+                try {
+                    proxyManager.enableLoginProxy("启动登录")
+                } finally {
+                    isProxyStarting = false
+                    updateLoadingBanner()
+                }
                 createAndAttachWebView(GAME_URL)
             }
         } else {
@@ -233,7 +235,8 @@ class MainActivity : AppCompatActivity() {
         btnMute = findViewById(R.id.btnMute)
         btnCheckUpdate = findViewById(R.id.btnCheckUpdate)
         btnBorderlessToggle = findViewById(R.id.btnBorderlessToggle)
-        btnCopyDiag = findViewById(R.id.btnCopyDiag)
+        btnClearCache = findViewById(R.id.btnClearCache)
+        loadingBanner = findViewById(R.id.loadingBanner)
         btnAppUpdateBanner = findViewById(R.id.btnAppUpdateBanner)
         tvFooterInfo = findViewById(R.id.tvFooterInfo)
     }
@@ -283,7 +286,8 @@ class MainActivity : AppCompatActivity() {
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                     super.onPageStarted(view, url, favicon)
-                    DiagnosticsLog.log("Web", "onPageStarted $url")
+                    isPageLoading = true
+                    updateLoadingBanner()
                     if (url != null && (url.contains("accounts.dmm.co.jp") || url.contains("/my/-/login"))) {
                         cancelAutoDisconnect()
                         lifecycleScope.launch { proxyManager.onDmmAuthDetected() }
@@ -292,7 +296,8 @@ class MainActivity : AppCompatActivity() {
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
-                    DiagnosticsLog.log("Web", "onPageFinished $url")
+                    isPageLoading = false
+                    updateLoadingBanner()
                     CookieManager.getInstance().flush()
                     if (url != null && url.startsWith(GAME_URL) && proxyManager.isProxyActive()) {
                         scheduleAutoDisconnect(PROXY_FALLBACK_DISCONNECT_MS)
@@ -309,42 +314,11 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-                override fun onReceivedError(
-                    view: WebView?,
-                    request: WebResourceRequest?,
-                    error: WebResourceError?
-                ) {
-                    super.onReceivedError(view, request, error)
-                    DiagnosticsLog.error(
-                        "WebErr",
-                        "main=${request?.isForMainFrame} code=${error?.errorCode} desc=${error?.description} url=${request?.url}"
-                    )
-                }
-
-                override fun onReceivedHttpError(
-                    view: WebView?,
-                    request: WebResourceRequest?,
-                    errorResponse: WebResourceResponse?
-                ) {
-                    super.onReceivedHttpError(view, request, errorResponse)
-                    val code = errorResponse?.statusCode ?: 0
-                    if (code >= 400) {
-                        DiagnosticsLog.error(
-                            "HttpErr",
-                            "status=$code main=${request?.isForMainFrame} url=${request?.url}"
-                        )
-                    }
-                }
-
                 override fun onReceivedSslError(
                     view: WebView?,
                     handler: SslErrorHandler?,
                     error: SslError?
                 ) {
-                    DiagnosticsLog.error(
-                        "SslErr",
-                        "primary=${error?.primaryError} url=${error?.url}"
-                    )
                     handler?.cancel()
                 }
 
@@ -352,10 +326,6 @@ class MainActivity : AppCompatActivity() {
                     view: WebView?,
                     detail: RenderProcessGoneDetail?
                 ): Boolean {
-                    DiagnosticsLog.error(
-                        "RenderGone",
-                        "didCrash=${detail?.didCrash()} priority=${detail?.rendererPriorityAtExit()}"
-                    )
                     val resumeUrl = try {
                         view?.url ?: GAME_URL
                     } catch (_: Exception) {
@@ -391,23 +361,15 @@ class MainActivity : AppCompatActivity() {
                         }
                         return true
                     }
+                    if (msg == GameScriptBuilder.REGION_BLOCKED_MARKER) {
+                        runOnUiThread {
+                            showToast(getString(R.string.toast_region_blocked))
+                        }
+                        return true
+                    }
                     if (msg.contains("login_game_success") || msg.contains("init_game_success")) {
-                        DiagnosticsLog.log("Game", "Entered game signal detected")
                         cancelAutoDisconnect()
                         lifecycleScope.launch { proxyManager.onGameEntered() }
-                    }
-                    val level = consoleMessage?.messageLevel()
-                    if (level == ConsoleMessage.MessageLevel.ERROR ||
-                        level == ConsoleMessage.MessageLevel.WARNING ||
-                        msg.contains("unity", ignoreCase = true) ||
-                        msg.contains("webgl", ignoreCase = true)
-                    ) {
-                        val trimmed = if (msg.length > 260) msg.substring(0, 260) + "…" else msg
-                        if (level == ConsoleMessage.MessageLevel.ERROR) {
-                            DiagnosticsLog.error("JS", trimmed)
-                        } else {
-                            DiagnosticsLog.log("JS/$level", trimmed)
-                        }
                     }
                     return super.onConsoleMessage(consoleMessage)
                 }
@@ -565,7 +527,6 @@ class MainActivity : AppCompatActivity() {
         btnBorderlessToggle.setOnClickListener {
             val next = !prefs.borderlessEnabled
             prefs.borderlessEnabled = next
-            DiagnosticsLog.log("UI", "borderless toggled -> $next")
             webView?.let { wv ->
                 registerDocumentStartScript(wv)
                 wv.reload()
@@ -574,23 +535,11 @@ class MainActivity : AppCompatActivity() {
             setMenuOpen(false)
         }
 
-        btnCopyDiag.setOnClickListener {
-            val curUrl = try {
-                webView?.url ?: "(none)"
-            } catch (_: Exception) {
-                "(error)"
-            }
-            val header = buildString {
-                appendLine("=== Kurisute Launcher Diagnostics ===")
-                appendLine("Version: v$appVersionName (SDK ${Build.VERSION.SDK_INT}, ${Build.MANUFACTURER} ${Build.MODEL})")
-                appendLine("URL: $curUrl")
-                appendLine("State: zh=${prefs.isChinese}, fps=${prefs.targetFps}, scale=${prefs.renderScale}, borderless=${prefs.borderlessEnabled}")
-                appendLine("Patcher: ready=${lastReadyCount}/3, active=${lastActivePatchLabel ?: "none"}, dict=${localizationPatcher.getDictEntryCount()}, liveFps=${lastLiveFps ?: "n/a"}")
-            }
-            val text = DiagnosticsLog.dump(header)
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("kurisute-diagnostics", text))
-            showToast(getString(R.string.toast_diag_copied))
+        btnClearCache.setOnClickListener {
+            val deleted = localizationPatcher.clearPatchCache()
+            showToast(getString(R.string.toast_cache_cleared, deleted))
+            setMenuOpen(false)
+            webView?.reload()
         }
 
         btnAppUpdateBanner.setOnClickListener {
@@ -603,13 +552,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private suspend fun runSilentHotUpdateCheck() {
-        val dictRes = hotUpdateManager.checkDictUpdate()
+        val proxyPort = proxyManager.getMixedPort()
+        val dictRes = hotUpdateManager.checkDictUpdate(localProxyPort = proxyPort)
         if (dictRes.updated) {
             val count = localizationPatcher.reloadDictionaries()
             updateFooterInfo()
             showToast(getString(R.string.toast_dict_updated_startup, count))
         }
-        val appRes = hotUpdateManager.checkAppUpdate(appVersionName)
+        val appRes = hotUpdateManager.checkAppUpdate(appVersionName, localProxyPort = proxyPort)
         if (appRes.hasUpdate && !appRes.latestTag.isNullOrEmpty()) {
             showNewVersionBanner(appRes.latestTag, appRes.downloadUrl ?: appRes.releaseUrl)
             showToast(getString(R.string.toast_new_apk_found, appRes.latestTag))
@@ -620,9 +570,19 @@ class MainActivity : AppCompatActivity() {
         isCheckingUpdate = true
         btnCheckUpdate.isEnabled = false
         btnCheckUpdate.text = getString(R.string.action_checking_update)
+        var tempStartedMihomo = false
         try {
-            val dictRes = hotUpdateManager.checkDictUpdate()
-            val appRes = hotUpdateManager.checkAppUpdate(appVersionName)
+            var proxyPort = proxyManager.getMixedPort()
+            // Auto-start user's configured Mihomo node temporarily so update checks succeed without phone VPN
+            if (proxyPort == null && prefs.proxyMode == "mihomo" && proxyManager.hasNodes()) {
+                try {
+                    proxyPort = proxyManager.startMihomo()
+                    tempStartedMihomo = true
+                } catch (_: Exception) {
+                }
+            }
+            val dictRes = hotUpdateManager.checkDictUpdate(localProxyPort = proxyPort)
+            val appRes = hotUpdateManager.checkAppUpdate(appVersionName, localProxyPort = proxyPort)
             if (appRes.hasUpdate && !appRes.latestTag.isNullOrEmpty()) {
                 showNewVersionBanner(appRes.latestTag, appRes.downloadUrl ?: appRes.releaseUrl)
             }
@@ -645,6 +605,9 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         } finally {
+            if (tempStartedMihomo && !proxyManager.isProxyActive()) {
+                proxyManager.stopMihomo()
+            }
             isCheckingUpdate = false
             btnCheckUpdate.isEnabled = true
             btnCheckUpdate.text = getString(R.string.action_check_update)
@@ -813,7 +776,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showNodePickerDialog() {
-        val nodeList = proxyManager.getNodes()
+        val nodeList = proxyManager.getDisplayNodes()
         if (nodeList.isEmpty()) {
             showSubscriptionDialog()
             return
@@ -825,7 +788,7 @@ class MainActivity : AppCompatActivity() {
         val curIdx = nodeList.indexOfFirst { it.name == proxyManager.getSelectedNode() }.coerceAtLeast(0)
 
         AlertDialog.Builder(this)
-            .setTitle("选择节点（日本已置顶）")
+            .setTitle("选择日本节点（共 ${nodeList.size} 个）")
             .setSingleChoiceItems(labels, curIdx) { dialog, which ->
                 val chosen = nodeList[which].name
                 dialog.dismiss()
@@ -842,14 +805,22 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
-            .setPositiveButton("测 DMM 延迟") { _, _ ->
-                val cur = proxyManager.getSelectedNode()
-                if (cur.isEmpty()) return@setPositiveButton
+            .setPositiveButton("一键测速选最快") { _, _ ->
                 lifecycleScope.launch {
-                    showToast("正在测试 $cur → DMM…")
+                    showToast("正在并发测速 ${nodeList.size} 个日本节点…")
                     try {
-                        val ms = proxyManager.testNodeDelay(cur)
-                        showToast(if (ms > 0) "$cur → DMM: ${ms} ms" else "$cur 无法连通 DMM，请换节点或重新拉取订阅")
+                        val ranked = proxyManager.testAllDisplayNodes()
+                        val best = ranked.firstOrNull { it.second > 0 }
+                        if (best != null) {
+                            proxyManager.selectNode(best.first.name)
+                            if (!proxyManager.isProxyActive()) {
+                                proxyManager.enableLoginProxy("测速选最快", isManual = true)
+                            }
+                            showToast("最快节点：${best.first.name} (${best.second} ms)")
+                            webView?.loadUrl(GAME_URL)
+                        } else {
+                            showToast("所有节点均无法连通 DMM，请重新拉取订阅")
+                        }
                     } catch (e: Exception) {
                         showToast("测速失败：${e.message}")
                     }
@@ -895,6 +866,28 @@ class MainActivity : AppCompatActivity() {
             getString(R.string.status_with_fps, base, fps)
         } else {
             base
+        }
+    }
+
+    private fun updateLoadingBanner() {
+        val patchLabel = lastActivePatchLabel
+        val text = when {
+            !patchLabel.isNullOrEmpty() -> getString(R.string.loading_patch, patchLabel)
+            isProxyStarting -> getString(R.string.loading_proxy)
+            isPageLoading -> getString(R.string.loading_page)
+            else -> null
+        }
+        if (text != null) {
+            loadingBanner.text = text
+            if (loadingBanner.visibility != View.VISIBLE) {
+                loadingBanner.alpha = 0f
+                loadingBanner.visibility = View.VISIBLE
+                loadingBanner.animate().alpha(1f).setDuration(160).start()
+            }
+        } else if (loadingBanner.visibility == View.VISIBLE) {
+            loadingBanner.animate().alpha(0f).setDuration(220).withEndAction {
+                loadingBanner.visibility = View.GONE
+            }.start()
         }
     }
 
@@ -1050,6 +1043,18 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         CookieManager.getInstance().flush()
+        webView?.evaluateJavascript(
+            "window.__kurisuteBroadcast && window.__kurisuteBroadcast({__kurisute:true,type:'bg',isBackground:true});",
+            null
+        )
+    }
+
+    override fun onResume() {
+        super.onResume()
+        webView?.evaluateJavascript(
+            "window.__kurisuteBroadcast && window.__kurisuteBroadcast({__kurisute:true,type:'bg',isBackground:false});",
+            null
+        )
     }
 
     override fun onDestroy() {

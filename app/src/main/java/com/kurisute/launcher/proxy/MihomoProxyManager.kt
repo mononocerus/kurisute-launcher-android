@@ -1,13 +1,18 @@
 package com.kurisute.launcher.proxy
 
 import android.content.Context
+import android.util.Log
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
 import androidx.webkit.WebViewFeature
-import com.kurisute.launcher.DiagnosticsLog
 import com.kurisute.launcher.LauncherPrefs
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -156,18 +161,31 @@ class MihomoProxyManager(
                         isJapan = SubscriptionParser.isJapanNode(name)
                     )
                 }
-                DiagnosticsLog.log(TAG, "Loaded cached nodes: total=${nodes.size}, jp=${nodes.count { it.isJapan }}")
+                Log.i(TAG, "Loaded cached nodes: total=${nodes.size}, jp=${nodes.count { it.isJapan }}")
             }
         } catch (e: Exception) {
-            DiagnosticsLog.error(TAG, "Failed to load cached proxies", e)
+            Log.e(TAG, "Failed to load cached proxies", e)
         }
     }
 
     fun isMihomoAvailable(): Boolean = mihomoExe.exists()
 
+    fun isMihomoRunning(): Boolean = mihomoProc?.isAlive == true
+
+    fun getMixedPort(): Int? = if (mihomoProc?.isAlive == true) mixedPort else null
+
     fun hasNodes(): Boolean = nodes.isNotEmpty()
 
     fun getNodes(): List<ProxyNodeSummary> = nodes
+
+    /**
+     * Returns Japan nodes only (since DMM only needs a Japan IP for login).
+     * Falls back to all nodes only if 0 nodes match the Japan regex (e.g., unnamed custom VPS).
+     */
+    fun getDisplayNodes(): List<ProxyNodeSummary> {
+        val jp = nodes.filter { it.isJapan }
+        return if (jp.isNotEmpty()) jp else nodes
+    }
 
     fun isProxyActive(): Boolean = proxyActive
 
@@ -227,7 +245,7 @@ class MihomoProxyManager(
         lastError = ""
 
         val jpCount = parsed.nodes.count { it.isJapan }
-        DiagnosticsLog.log(TAG, "Subscription parsed: total=${parsed.nodes.size}, jp=$jpCount, selected=$selected")
+        Log.i(TAG, "Subscription parsed: total=${parsed.nodes.size}, jp=$jpCount, selected=$selected")
 
         if (mihomoProc?.isAlive == true) {
             startMihomo()
@@ -247,7 +265,7 @@ class MihomoProxyManager(
         } catch (e: Exception) {
             val msg = e.message ?: "节点解析失败"
             lastError = msg
-            DiagnosticsLog.error(TAG, "Import raw subscription failed", e)
+            Log.e(TAG, "Import raw subscription failed", e)
             emit()
             FetchResult(ok = false, error = msg)
         }
@@ -262,7 +280,7 @@ class MihomoProxyManager(
         }
 
         // Privacy redline: never log full subscription URL
-        DiagnosticsLog.log(TAG, "Fetching subscription with multi-UA polling…")
+        Log.i(TAG, "Fetching subscription with multi-UA polling…")
         var lastErr = ""
 
         for ((ua, label) in SUB_UA_LIST) {
@@ -284,7 +302,7 @@ class MihomoProxyManager(
                     }
                     try {
                         val res = applyParsedSubscription(body, targetUrl)
-                        DiagnosticsLog.log(TAG, "Subscription fetched via $label")
+                        Log.i(TAG, "Subscription fetched via $label")
                         return@withContext res
                     } catch (parseErr: Exception) {
                         // HTTP 200 HTML WAF block page -> keep polling next UA
@@ -298,7 +316,7 @@ class MihomoProxyManager(
 
         val finalMsg = "订阅拉取失败（$lastErr）。可尝试直接粘贴 Clash YAML / 节点链接导入。"
         lastError = finalMsg
-        DiagnosticsLog.log(TAG, "Subscription fetch failed: $lastErr")
+        Log.w(TAG, "Subscription fetch failed: $lastErr")
         emit()
         FetchResult(ok = false, error = finalMsg)
     }
@@ -362,7 +380,7 @@ class MihomoProxyManager(
         )
         configFile.writeText(SubscriptionParser.dumpYaml(cfg), Charsets.UTF_8)
 
-        DiagnosticsLog.log(TAG, "Starting Mihomo mixed=$localMixed ctrl=$localCtrl node=$initialNode")
+        Log.i(TAG, "Starting Mihomo mixed=$localMixed ctrl=$localCtrl node=$initialNode")
         val pb = ProcessBuilder(
             mihomoExe.absolutePath,
             "-d", mihomoDir.absolutePath,
@@ -383,7 +401,7 @@ class MihomoProxyManager(
                     for (line in seq) {
                         val s = line.trim()
                         if (s.isNotEmpty() && (s.contains("err", true) || s.contains("fatal", true) || s.contains("warn", true))) {
-                            DiagnosticsLog.log("mihomo", s.take(180))
+                            Log.w("mihomo", s.take(180))
                         }
                     }
                 }
@@ -432,7 +450,7 @@ class MihomoProxyManager(
                 proc.destroyForcibly()
             } catch (_: Exception) {
             }
-            DiagnosticsLog.log(TAG, "Mihomo process stopped")
+            Log.i(TAG, "Mihomo process stopped")
         }
         emit()
     }
@@ -449,9 +467,9 @@ class MihomoProxyManager(
                     apiRequest(ctrl, "DELETE", "/connections")
                 } catch (_: Exception) {
                 }
-                DiagnosticsLog.log(TAG, "Switched node -> $nodeName (connections flushed)")
+                Log.i(TAG, "Switched node -> $nodeName (connections flushed)")
             } catch (e: Exception) {
-                DiagnosticsLog.error(TAG, "Failed to switch node $nodeName", e)
+                Log.e(TAG, "Failed to switch node $nodeName", e)
                 throw e
             }
         }
@@ -468,12 +486,44 @@ class MihomoProxyManager(
             val encodedUrl = URLEncoder.encode(DMM_DELAY_URL, Charsets.UTF_8.name())
             val res = apiRequest(ctrl, "GET", "/proxies/$encodedNode/delay?timeout=5000&url=$encodedUrl")
             val delayMs = JSONObject(res).optInt("delay", -1)
-            DiagnosticsLog.log(TAG, "Delay test $nodeName -> ${delayMs}ms")
+            Log.i(TAG, "Delay test $nodeName -> ${delayMs}ms")
             delayMs
         } catch (e: Exception) {
-            DiagnosticsLog.log(TAG, "Delay test failed for $nodeName: ${e.message}")
+            Log.w(TAG, "Delay test failed for $nodeName: ${e.message}")
             -1
         }
+    }
+
+    /**
+     * Concurrently tests all display (Japan) nodes against DMM favicon with concurrency 4.
+     * Reachable nodes (delay > 0) are returned first sorted ascending by delay.
+     */
+    suspend fun testAllDisplayNodes(): List<Pair<ProxyNodeSummary, Int>> = withContext(Dispatchers.IO) {
+        if (mihomoProc?.isAlive != true || controllerPort == null) {
+            startMihomo()
+        }
+        val ctrl = controllerPort ?: return@withContext emptyList()
+        val targets = getDisplayNodes()
+        if (targets.isEmpty()) return@withContext emptyList()
+        val encodedUrl = URLEncoder.encode(DMM_DELAY_URL, Charsets.UTF_8.name())
+        val sem = Semaphore(4)
+        val results = coroutineScope {
+            targets.map { node ->
+                async {
+                    sem.withPermit {
+                        val ms = try {
+                            val encodedNode = URLEncoder.encode(node.name, Charsets.UTF_8.name()).replace("+", "%20")
+                            val res = apiRequest(ctrl, "GET", "/proxies/$encodedNode/delay?timeout=5000&url=$encodedUrl")
+                            JSONObject(res).optInt("delay", -1)
+                        } catch (_: Exception) {
+                            -1
+                        }
+                        node to ms
+                    }
+                }
+            }.awaitAll()
+        }
+        results.sortedWith(compareBy({ if (it.second > 0) 0 else 1 }, { if (it.second > 0) it.second else Int.MAX_VALUE }))
     }
 
     suspend fun enableLoginProxy(reason: String = "登录阶段", isManual: Boolean = false) = withContext(Dispatchers.IO) {
@@ -507,7 +557,7 @@ class MihomoProxyManager(
             val proxyConfig = configBuilder.build()
             withContext(Dispatchers.Main) {
                 ProxyController.getInstance().setProxyOverride(proxyConfig, mainExecutor) {
-                    DiagnosticsLog.log(TAG, "ProxyController applied ($reason) -> 127.0.0.1:$port")
+                    Log.i(TAG, "ProxyController applied ($reason) -> 127.0.0.1:$port")
                 }
             }
             proxyActive = true
@@ -515,7 +565,7 @@ class MihomoProxyManager(
             emit()
         } catch (e: Exception) {
             lastError = e.message ?: "启动代理失败"
-            DiagnosticsLog.error(TAG, "enableLoginProxy failed", e)
+            Log.e(TAG, "enableLoginProxy failed", e)
             switchToDirect("代理启动失败，回退直连")
         }
     }
@@ -532,7 +582,7 @@ class MihomoProxyManager(
         proxyActive = false
         phase = if (reason.contains("游戏")) Phase.GAME_DIRECT else Phase.DIRECT
         stopMihomo()
-        DiagnosticsLog.log(TAG, "Switched to DIRECT ($reason)")
+        Log.i(TAG, "Switched to DIRECT ($reason)")
         emit()
     }
 

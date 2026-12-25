@@ -12,6 +12,7 @@ import java.util.Locale
 object GameScriptBuilder {
 
     const val PERF_CONSOLE_PREFIX = "__CRYSTAL_PERF_STATUS__:"
+    const val REGION_BLOCKED_MARKER = "__KURISUTE_REGION_BLOCKED__"
 
     fun buildCombinedInjectSource(
         fgFps: Int,
@@ -53,6 +54,9 @@ object GameScriptBuilder {
       if (d.type === 'perf' && typeof window.__crystalUpdatePerf === 'function') {
         window.__crystalUpdatePerf({ fgFps: d.fgFps });
       }
+      if (d.type === 'bg' && typeof window.__crystalUpdatePerf === 'function') {
+        window.__crystalUpdatePerf({ isBackground: !!d.isBackground });
+      }
       if (d.type === 'mute' && typeof window.__kurisuteSetMuted === 'function') {
         window.__kurisuteSetMuted(!!d.muted);
       }
@@ -89,11 +93,13 @@ object GameScriptBuilder {
 
       if (!window.__crystalPerfInstalled) {
         window.__crystalPerfInstalled = true;
-        var perfState = { fgFps: $safeFps };
+        var perfState = { fgFps: $safeFps, bgFps: 15, isBackground: false };
         window.__crystalPerfState = perfState;
         window.__crystalUpdatePerf = function (patch) {
           if (!patch || typeof patch !== 'object') return;
           if (patch.fgFps !== undefined) perfState.fgFps = Number(patch.fgFps) || 0;
+          if (patch.bgFps !== undefined) perfState.bgFps = Number(patch.bgFps) || 15;
+          if (patch.isBackground !== undefined) perfState.isBackground = !!patch.isBackground;
         };
 
         var origRAF = window.requestAnimationFrame.bind(window);
@@ -112,7 +118,7 @@ object GameScriptBuilder {
 
           function step(ts) {
             if (entry.canceled) return;
-            var cap = perfState.fgFps || 0;
+            var cap = perfState.isBackground ? (perfState.bgFps || 15) : (perfState.fgFps || 0);
             if (cap > 0) {
               var minInterval = (1000 / cap) - 2.2;
               if (lastFrameTime > 0 && (ts - lastFrameTime) < minInterval) {
@@ -232,6 +238,33 @@ object GameScriptBuilder {
         Object.defineProperty(document, 'hasFocus', { configurable: true, get: function () { return function () { return true; }; } });
       } catch (e2) {}
       window.__antiSuspendInstalled = true;
+    }
+  } catch (e) {}
+
+  // === C2. Lightweight DMM region-block notice detector ===
+  try {
+    var rh = location.hostname || '';
+    if (rh === 'play.games.dmm.co.jp' || rh === 'osapi.games.dmm.com' || rh === 'www.dmm.co.jp') {
+      var checkRegion = function () {
+        if (window.__kurisuteRegionReported) return;
+        try {
+          var txt = (document.body && document.body.innerText) || '';
+          if (txt.indexOf('このサービスはお住まいの地域からはご利用になれません') >= 0 ||
+              txt.indexOf('not available in your region') >= 0) {
+            window.__kurisuteRegionReported = true;
+            console.info('$REGION_BLOCKED_MARKER');
+          }
+        } catch (_) {}
+      };
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', function () {
+          checkRegion();
+          setTimeout(checkRegion, 1500);
+        }, { once: true });
+      } else {
+        checkRegion();
+        setTimeout(checkRegion, 1500);
+      }
     }
   } catch (e) {}
 

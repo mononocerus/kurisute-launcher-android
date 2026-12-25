@@ -43,8 +43,12 @@
     <string name="action_checking_update">正在检查更新…</string>
     <string name="action_borderless_on">去白边:开</string>
     <string name="action_borderless_off">去白边:关</string>
-    <string name="action_copy_diag">复制诊断日志</string>
-    <string name="toast_diag_copied">诊断日志已复制到剪贴板，直接粘贴发我即可</string>
+    <string name="action_clear_cache">清补丁缓存</string>
+    <string name="toast_cache_cleared">已清理 %1$d 个补丁缓存（登录态已保留），正在重载…</string>
+    <string name="loading_page">正在加载页面…</string>
+    <string name="loading_proxy">正在启动登录代理…</string>
+    <string name="loading_patch">正在下载并补丁 %1$s…</string>
+    <string name="toast_region_blocked">检测到 DMM 地区限制，可在菜单中切换日本节点或重新拉取订阅</string>
     <string name="banner_new_version">发现新版本 %1$s · 点击下载</string>
     <string name="toast_dict_updated_reloading">已热更新词典（共 %1$d 条），正在重载…</string>
     <string name="toast_dict_updated_startup">已热更新最新汉化词典（共 %1$d 条）</string>

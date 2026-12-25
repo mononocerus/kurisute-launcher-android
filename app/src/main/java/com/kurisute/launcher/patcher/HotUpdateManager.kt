@@ -8,6 +8,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
@@ -116,6 +118,26 @@ class HotUpdateManager(private val context: Context) {
         .followSslRedirects(false)
         .build()
 
+    private fun clientForProxy(localProxyPort: Int?): OkHttpClient {
+        return if (localProxyPort != null && localProxyPort > 0) {
+            httpClient.newBuilder()
+                .proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", localProxyPort)))
+                .build()
+        } else {
+            httpClient
+        }
+    }
+
+    private fun noRedirectClientForProxy(localProxyPort: Int?): OkHttpClient {
+        return if (localProxyPort != null && localProxyPort > 0) {
+            noRedirectClient.newBuilder()
+                .proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", localProxyPort)))
+                .build()
+        } else {
+            noRedirectClient
+        }
+    }
+
     private fun parseFlatStringMap(rawJson: String): Map<String, String> {
         val json = JSONObject(rawJson)
         val map = LinkedHashMap<String, String>(json.length())
@@ -213,7 +235,7 @@ class HotUpdateManager(private val context: Context) {
         )
     }
 
-    private fun fetchFirstAvailable(urls: List<String>): String {
+    private fun fetchFirstAvailable(client: OkHttpClient, urls: List<String>): String {
         var lastError: Exception? = null
         for (url in urls) {
             try {
@@ -221,7 +243,7 @@ class HotUpdateManager(private val context: Context) {
                     .url(url)
                     .header("Cache-Control", "no-cache")
                     .build()
-                httpClient.newCall(req).execute().use { resp ->
+                client.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) {
                         throw IllegalStateException("HTTP ${resp.code} for $url")
                     }
@@ -248,11 +270,12 @@ class HotUpdateManager(private val context: Context) {
         }
     }
 
-    suspend fun checkDictUpdate(): DictUpdateResult = withContext(Dispatchers.IO) {
+    suspend fun checkDictUpdate(localProxyPort: Int? = null): DictUpdateResult = withContext(Dispatchers.IO) {
         try {
+            val client = clientForProxy(localProxyPort)
             val current = loadEffectiveDictionaries()
-            val dictRaw = fetchFirstAvailable(DICT_URLS)
-            val overridesRaw = fetchFirstAvailable(OVERRIDES_URLS)
+            val dictRaw = fetchFirstAvailable(client, DICT_URLS)
+            val overridesRaw = fetchFirstAvailable(client, OVERRIDES_URLS)
 
             val newDict = parseFlatStringMap(dictRaw)
             val newOverrides = parseFlatStringMap(overridesRaw)
@@ -297,13 +320,17 @@ class HotUpdateManager(private val context: Context) {
         }
     }
 
-    suspend fun checkAppUpdate(currentVersionName: String): AppUpdateResult = withContext(Dispatchers.IO) {
+    suspend fun checkAppUpdate(
+        currentVersionName: String,
+        localProxyPort: Int? = null
+    ): AppUpdateResult = withContext(Dispatchers.IO) {
         try {
+            val client = noRedirectClientForProxy(localProxyPort)
             val req = Request.Builder()
                 .url(RELEASES_LATEST_URL)
                 .head()
                 .build()
-            noRedirectClient.newCall(req).execute().use { resp ->
+            client.newCall(req).execute().use { resp ->
                 val location = resp.header("Location").orEmpty()
                 val marker = "/tag/"
                 val idx = location.indexOf(marker)

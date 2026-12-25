@@ -11,6 +11,26 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
+    <!-- Top floating non-blocking loading/patching status pill -->
+    <TextView
+        android:id="@+id/loadingBanner"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="10dp"
+        android:background="@drawable/bg_loading_pill"
+        android:clickable="false"
+        android:elevation="9dp"
+        android:focusable="false"
+        android:paddingStart="14dp"
+        android:paddingTop="5dp"
+        android:paddingEnd="14dp"
+        android:paddingBottom="5dp"
+        android:text="@string/loading_page"
+        android:textColor="@color/accent_blue_light"
+        android:textSize="11.5sp"
+        android:visibility="gone" />
+
     <!-- Draggable floating edge button -->
     <TextView
         android:id="@+id/btnMenuToggle"
@@ -369,7 +389,7 @@
                     android:textColor="@color/text_primary"
                     android:textSize="12sp" />
 
-                <!-- Borderless toggle & diagnostic log copy -->
+                <!-- Borderless toggle & clear patch cache -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -389,13 +409,13 @@
                         android:textSize="12sp" />
 
                     <TextView
-                        android:id="@+id/btnCopyDiag"
+                        android:id="@+id/btnClearCache"
                         android:layout_width="0dp"
                         android:layout_height="34dp"
                         android:layout_weight="1"
                         android:background="@drawable/bg_action_btn"
                         android:gravity="center"
-                        android:text="@string/action_copy_diag"
+                        android:text="@string/action_clear_cache"
                         android:textColor="@color/text_primary"
                         android:textSize="12sp" />
                 </LinearLayout>
