@@ -15,6 +15,7 @@ local.properties
 *.jks
 *.keystore
 signing.properties
+keystore.base64.txt
 
 # Dynamically downloaded Mihomo native binaries (fetched in GitHub Actions)
 app/src/main/jniLibs/
