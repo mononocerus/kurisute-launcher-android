@@ -43,6 +43,9 @@
     <string name="action_checking_update">正在检查更新…</string>
     <string name="action_borderless_on">去白边:开</string>
     <string name="action_borderless_off">去白边:关</string>
+    <string name="action_speed_on">网速:开</string>
+    <string name="action_speed_off">网速:关</string>
+    <string name="action_clear_cache_short">清缓存</string>
     <string name="action_clear_cache">清补丁缓存</string>
     <string name="toast_cache_cleared">已清理 %1$d 个补丁缓存（登录态已保留），正在重载…</string>
     <string name="loading_page">正在加载页面…</string>
@@ -70,4 +73,6 @@
     <string name="proxy_status_always_active">常驻代理：%1$s</string>
     <string name="proxy_status_ready">待登录代理：%1$s（共 %2$d 节点）</string>
     <string name="proxy_status_error">代理提示：%1$s</string>
+    <string name="proxy_traffic_fmt">机场流量：本次 %1$s · 累计 %2$s（点此清零）</string>
+    <string name="toast_proxy_traffic_reset">已清零机场流量统计</string>
 </resources>

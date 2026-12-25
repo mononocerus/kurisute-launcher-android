@@ -5,11 +5,13 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
+import android.net.TrafficStats
 import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -59,6 +61,7 @@ class MainActivity : AppCompatActivity() {
         private const val DOUBLE_BACK_EXIT_MS = 2000L
         private const val PROXY_FALLBACK_DISCONNECT_MS = 90_000L
         private const val PROXY_FPS_DISCONNECT_DELAY_MS = 5_000L
+        private const val NET_SPEED_INTERVAL_MS = 1000L
     }
 
     private lateinit var prefs: LauncherPrefs
@@ -87,6 +90,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnProxySmart: TextView
     private lateinit var btnProxyAlways: TextView
     private lateinit var tvProxyStatus: TextView
+    private lateinit var tvProxyTraffic: TextView
     private lateinit var proxyControlsRow: LinearLayout
     private lateinit var btnProxySub: TextView
     private lateinit var btnProxyNodes: TextView
@@ -95,23 +99,35 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnMute: TextView
     private lateinit var btnCheckUpdate: TextView
     private lateinit var btnBorderlessToggle: TextView
+    private lateinit var btnNetSpeedToggle: TextView
     private lateinit var btnClearCache: TextView
     private lateinit var loadingBanner: TextView
+    private lateinit var tvNetSpeedBadge: TextView
     private lateinit var btnAppUpdateBanner: TextView
     private lateinit var tvFooterInfo: TextView
 
-    private var appVersionName: String = "1.2.2"
+    private var appVersionName: String = "1.2.3"
     private var latestDownloadUrl: String? = null
     private var isCheckingUpdate = false
     private var autoDisconnectScheduled = false
     private var isPageLoading = false
     private var isProxyStarting = false
+    private var lastRxBytes = -1L
+    private var lastTxBytes = -1L
+    private var lastSpeedSampleMs = 0L
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val autoDisconnectRunnable = Runnable {
         autoDisconnectScheduled = false
         lifecycleScope.launch {
             proxyManager.onGameEntered()
+        }
+    }
+    private val netSpeedRunnable = object : Runnable {
+        override fun run() {
+            if (!prefs.showNetSpeedOverlay) return
+            sampleAndRenderNetSpeed()
+            mainHandler.postDelayed(this, NET_SPEED_INTERVAL_MS)
         }
     }
     private val fadeFabRunnable = Runnable {
@@ -138,9 +154,9 @@ class MainActivity : AppCompatActivity() {
         prefs = LauncherPrefs(this)
         hotUpdateManager = HotUpdateManager(this)
         appVersionName = try {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.2.2"
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.2.3"
         } catch (_: Exception) {
-            "1.2.2"
+            "1.2.3"
         }
         localizationPatcher = LocalizationPatcher(this, hotUpdateManager) { readyCount, activePatchLabel ->
             runOnUiThread {
@@ -229,6 +245,7 @@ class MainActivity : AppCompatActivity() {
         btnProxySmart = findViewById(R.id.btnProxySmart)
         btnProxyAlways = findViewById(R.id.btnProxyAlways)
         tvProxyStatus = findViewById(R.id.tvProxyStatus)
+        tvProxyTraffic = findViewById(R.id.tvProxyTraffic)
         proxyControlsRow = findViewById(R.id.proxyControlsRow)
         btnProxySub = findViewById(R.id.btnProxySub)
         btnProxyNodes = findViewById(R.id.btnProxyNodes)
@@ -237,8 +254,10 @@ class MainActivity : AppCompatActivity() {
         btnMute = findViewById(R.id.btnMute)
         btnCheckUpdate = findViewById(R.id.btnCheckUpdate)
         btnBorderlessToggle = findViewById(R.id.btnBorderlessToggle)
+        btnNetSpeedToggle = findViewById(R.id.btnNetSpeedToggle)
         btnClearCache = findViewById(R.id.btnClearCache)
         loadingBanner = findViewById(R.id.loadingBanner)
+        tvNetSpeedBadge = findViewById(R.id.tvNetSpeedBadge)
         btnAppUpdateBanner = findViewById(R.id.btnAppUpdateBanner)
         tvFooterInfo = findViewById(R.id.tvFooterInfo)
     }
@@ -542,6 +561,17 @@ class MainActivity : AppCompatActivity() {
 
         btnProxySub.setOnClickListener { showSubscriptionDialog() }
         btnProxyNodes.setOnClickListener { showNodePickerDialog() }
+        tvProxyTraffic.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("清零机场流量统计")
+                .setMessage("确定要将累计机场流量统计清零吗？")
+                .setPositiveButton("清零") { _, _ ->
+                    proxyManager.resetTotalProxyBytes()
+                    showToast(getString(R.string.toast_proxy_traffic_reset))
+                }
+                .setNegativeButton("取消", null)
+                .show()
+        }
 
         btnReload.setOnClickListener {
             setMenuOpen(false)
@@ -579,6 +609,17 @@ class MainActivity : AppCompatActivity() {
             refreshMenuUi()
             setMenuOpen(false)
             reloadWithProxyIfNeeded(loadHomeUrl = false, reason = "切换去白边")
+        }
+
+        btnNetSpeedToggle.setOnClickListener {
+            val next = !prefs.showNetSpeedOverlay
+            prefs.showNetSpeedOverlay = next
+            refreshMenuUi()
+            if (next) {
+                startNetSpeedSampler()
+            } else {
+                stopNetSpeedSampler()
+            }
         }
 
         btnClearCache.setOnClickListener {
@@ -745,6 +786,11 @@ class MainActivity : AppCompatActivity() {
             if (prefs.borderlessEnabled) R.string.action_borderless_on else R.string.action_borderless_off
         )
 
+        btnNetSpeedToggle.text = getString(
+            if (prefs.showNetSpeedOverlay) R.string.action_speed_on else R.string.action_speed_off
+        )
+        tvNetSpeedBadge.visibility = if (prefs.showNetSpeedOverlay) View.VISIBLE else View.GONE
+
         if (::proxyManager.isInitialized) {
             updateProxyUi(proxyManager.getStatus())
         }
@@ -771,6 +817,16 @@ class MainActivity : AppCompatActivity() {
             status.proxyActive -> getString(R.string.proxy_status_active, status.selectedNode)
             status.phase == MihomoProxyManager.Phase.GAME_DIRECT -> getString(R.string.proxy_status_game_direct)
             else -> getString(R.string.proxy_status_ready, status.selectedNode, status.nodeCount)
+        }
+
+        val showTraffic = !isDirect || status.totalProxyBytes > 0L
+        tvProxyTraffic.visibility = if (showTraffic) View.VISIBLE else View.GONE
+        if (showTraffic) {
+            tvProxyTraffic.text = getString(
+                R.string.proxy_traffic_fmt,
+                MihomoProxyManager.formatBytes(status.sessionProxyBytes),
+                MihomoProxyManager.formatBytes(status.totalProxyBytes)
+            )
         }
     }
 
@@ -1113,8 +1169,52 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
     }
 
+    private fun startNetSpeedSampler() {
+        mainHandler.removeCallbacks(netSpeedRunnable)
+        if (!prefs.showNetSpeedOverlay) {
+            tvNetSpeedBadge.visibility = View.GONE
+            return
+        }
+        tvNetSpeedBadge.visibility = View.VISIBLE
+        lastRxBytes = -1L
+        lastTxBytes = -1L
+        lastSpeedSampleMs = 0L
+        mainHandler.post(netSpeedRunnable)
+    }
+
+    private fun stopNetSpeedSampler() {
+        mainHandler.removeCallbacks(netSpeedRunnable)
+    }
+
+    private fun sampleAndRenderNetSpeed() {
+        val uid = Process.myUid()
+        val rx = TrafficStats.getUidRxBytes(uid)
+        val tx = TrafficStats.getUidTxBytes(uid)
+        val now = System.currentTimeMillis()
+        if (rx < 0L || tx < 0L) {
+            tvNetSpeedBadge.text = "↓ --"
+            return
+        }
+        if (lastRxBytes >= 0L && lastTxBytes >= 0L && lastSpeedSampleMs > 0L) {
+            val dtMs = (now - lastSpeedSampleMs).coerceAtLeast(1L)
+            val downBps = ((rx - lastRxBytes).coerceAtLeast(0L) * 1000L) / dtMs
+            val upBps = ((tx - lastTxBytes).coerceAtLeast(0L) * 1000L) / dtMs
+            tvNetSpeedBadge.text = if (upBps >= 1024L) {
+                "↓ ${MihomoProxyManager.formatSpeed(downBps)}  ↑ ${MihomoProxyManager.formatSpeed(upBps)}"
+            } else {
+                "↓ ${MihomoProxyManager.formatSpeed(downBps)}"
+            }
+        } else {
+            tvNetSpeedBadge.text = "↓ 0 B/s"
+        }
+        lastRxBytes = rx
+        lastTxBytes = tx
+        lastSpeedSampleMs = now
+    }
+
     override fun onPause() {
         super.onPause()
+        stopNetSpeedSampler()
         CookieManager.getInstance().flush()
         webView?.evaluateJavascript(
             "window.__kurisuteBroadcast && window.__kurisuteBroadcast({__kurisute:true,type:'bg',isBackground:true});",
@@ -1124,6 +1224,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (prefs.showNetSpeedOverlay) {
+            startNetSpeedSampler()
+        }
         webView?.evaluateJavascript(
             "window.__kurisuteBroadcast && window.__kurisuteBroadcast({__kurisute:true,type:'bg',isBackground:false});",
             null
@@ -1131,6 +1234,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        stopNetSpeedSampler()
         cancelAutoDisconnect()
         mainHandler.removeCallbacks(fadeFabRunnable)
         if (::proxyManager.isInitialized) {

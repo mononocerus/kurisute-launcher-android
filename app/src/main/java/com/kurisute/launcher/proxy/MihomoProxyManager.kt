@@ -23,6 +23,7 @@ import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.URLEncoder
+import java.util.Locale
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 
@@ -57,6 +58,8 @@ class MihomoProxyManager(
         val selectedNode: String,
         val nodeCount: Int,
         val japanCount: Int,
+        val sessionProxyBytes: Long,
+        val totalProxyBytes: Long,
         val lastError: String
     )
 
@@ -89,6 +92,18 @@ class MihomoProxyManager(
             "127.0.0.1",
             "<local>"
         )
+
+        fun formatBytes(bytes: Long): String {
+            val b = bytes.coerceAtLeast(0L)
+            return when {
+                b < 1024L -> "$b B"
+                b < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", b / 1024.0)
+                b < 1024L * 1024L * 1024L -> String.format(Locale.US, "%.2f MB", b / (1024.0 * 1024.0))
+                else -> String.format(Locale.US, "%.2f GB", b / (1024.0 * 1024.0 * 1024.0))
+            }
+        }
+
+        fun formatSpeed(bytesPerSec: Long): String = "${formatBytes(bytesPerSec)}/s"
     }
 
     private val mihomoDir = File(context.filesDir, "mihomo")
@@ -138,6 +153,17 @@ class MihomoProxyManager(
 
     @Volatile
     private var lastError: String = ""
+
+    private val trafficLock = Any()
+
+    @Volatile
+    private var sessionProxyBytes: Long = 0L
+    private var sessionDirectBytes: Long = 0L
+    private var lastPersistedSessionBytes: Long = 0L
+    private val directConnBytes = HashMap<String, Long>()
+
+    @Volatile
+    private var trafficPollThread: Thread? = null
 
     init {
         loadCachedProxies()
@@ -201,8 +227,90 @@ class MihomoProxyManager(
         selectedNode = prefs.selectedProxyNode,
         nodeCount = nodes.size,
         japanCount = nodes.count { it.isJapan },
+        sessionProxyBytes = sessionProxyBytes,
+        totalProxyBytes = prefs.totalProxyBytes,
         lastError = lastError
     )
+
+    fun resetTotalProxyBytes() {
+        synchronized(trafficLock) {
+            prefs.totalProxyBytes = 0L
+            sessionProxyBytes = 0L
+            lastPersistedSessionBytes = 0L
+        }
+        emit()
+    }
+
+    private fun resetSessionTrafficCounters() {
+        synchronized(trafficLock) {
+            sessionProxyBytes = 0L
+            sessionDirectBytes = 0L
+            lastPersistedSessionBytes = 0L
+            directConnBytes.clear()
+        }
+    }
+
+    private fun pollTrafficOnce(ctrlPort: Int) {
+        try {
+            val raw = apiRequest(ctrlPort, "GET", "/connections")
+            val json = JSONObject(raw)
+            val totalAll = (json.optLong("downloadTotal", 0L) + json.optLong("uploadTotal", 0L)).coerceAtLeast(0L)
+            val conns = json.optJSONArray("connections")
+            synchronized(trafficLock) {
+                if (conns != null) {
+                    val activeDirectIds = HashSet<String>()
+                    for (i in 0 until conns.length()) {
+                        val c = conns.optJSONObject(i) ?: continue
+                        val chains = c.optJSONArray("chains") ?: continue
+                        var isDirect = false
+                        for (j in 0 until chains.length()) {
+                            if (chains.optString(j) == "DIRECT") {
+                                isDirect = true
+                                break
+                            }
+                        }
+                        if (!isDirect) continue
+                        val id = c.optString("id", "")
+                        if (id.isEmpty()) continue
+                        activeDirectIds.add(id)
+                        val cur = c.optLong("download", 0L) + c.optLong("upload", 0L)
+                        val prev = directConnBytes[id] ?: 0L
+                        if (cur > prev) {
+                            sessionDirectBytes += (cur - prev)
+                            directConnBytes[id] = cur
+                        }
+                    }
+                    directConnBytes.keys.retainAll(activeDirectIds)
+                }
+                val proxyTotal = (totalAll - sessionDirectBytes).coerceAtLeast(sessionProxyBytes)
+                val delta = (proxyTotal - lastPersistedSessionBytes).coerceAtLeast(0L)
+                if (delta > 0L) {
+                    prefs.totalProxyBytes += delta
+                    lastPersistedSessionBytes = proxyTotal
+                    sessionProxyBytes = proxyTotal
+                }
+            }
+            emit()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun startTrafficPoller(proc: Process, ctrlPort: Int) {
+        trafficPollThread?.interrupt()
+        val t = Thread({
+            try {
+                while (!Thread.currentThread().isInterrupted && proc.isAlive && controllerPort == ctrlPort) {
+                    pollTrafficOnce(ctrlPort)
+                    Thread.sleep(2000L)
+                }
+            } catch (_: InterruptedException) {
+            }
+        }, "mihomo-traffic-poll").apply {
+            isDaemon = true
+            start()
+        }
+        trafficPollThread = t
+    }
 
     private fun emit() {
         onStatusChange(getStatus())
@@ -388,6 +496,7 @@ class MihomoProxyManager(
         ).redirectErrorStream(true)
 
         val proc = pb.start()
+        resetSessionTrafficCounters()
         synchronized(stateLock) {
             mihomoProc = proc
             mixedPort = localMixed
@@ -432,6 +541,7 @@ class MihomoProxyManager(
         }
 
         selectNode(initialNode)
+        startTrafficPoller(proc, localCtrl)
         lastError = ""
         emit()
         localMixed
@@ -439,13 +549,21 @@ class MihomoProxyManager(
 
     suspend fun stopMihomo() = withContext(Dispatchers.IO) {
         val proc: Process?
+        val ctrl: Int?
         synchronized(stateLock) {
             proc = mihomoProc
+            ctrl = controllerPort
             mihomoProc = null
             mixedPort = null
             controllerPort = null
         }
+        trafficPollThread?.interrupt()
+        trafficPollThread = null
         if (proc != null) {
+            // Capture final tail bytes before terminating Mihomo
+            if (ctrl != null && proc.isAlive) {
+                pollTrafficOnce(ctrl)
+            }
             try {
                 proc.destroyForcibly()
             } catch (_: Exception) {
@@ -606,6 +724,8 @@ class MihomoProxyManager(
             mixedPort = null
             controllerPort = null
         }
+        trafficPollThread?.interrupt()
+        trafficPollThread = null
         try {
             proc?.destroyForcibly()
         } catch (_: Exception) {

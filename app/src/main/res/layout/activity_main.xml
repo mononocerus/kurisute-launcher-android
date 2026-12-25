@@ -31,6 +31,27 @@
         android:textSize="11.5sp"
         android:visibility="gone" />
 
+    <!-- Top-left always-on real-time total app speed badge (toggled from menu, never auto-hides) -->
+    <TextView
+        android:id="@+id/tvNetSpeedBadge"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|start"
+        android:layout_marginStart="10dp"
+        android:layout_marginTop="8dp"
+        android:alpha="0.82"
+        android:background="@drawable/bg_loading_pill"
+        android:clickable="false"
+        android:elevation="8dp"
+        android:focusable="false"
+        android:paddingStart="9dp"
+        android:paddingTop="3dp"
+        android:paddingEnd="9dp"
+        android:paddingBottom="3dp"
+        android:text="↓ 0 B/s"
+        android:textColor="@color/text_primary"
+        android:textSize="10.5sp" />
+
     <!-- Draggable floating edge button -->
     <TextView
         android:id="@+id/btnMenuToggle"
@@ -300,12 +321,25 @@
                     android:id="@+id/tvProxyStatus"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginBottom="6dp"
+                    android:layout_marginBottom="4dp"
                     android:ellipsize="end"
                     android:maxLines="2"
                     android:text="@string/proxy_status_direct"
                     android:textColor="@color/text_hint"
                     android:textSize="10.5sp" />
+
+                <TextView
+                    android:id="@+id/tvProxyTraffic"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="6dp"
+                    android:clickable="true"
+                    android:ellipsize="end"
+                    android:focusable="true"
+                    android:maxLines="1"
+                    android:textColor="@color/accent_blue_light"
+                    android:textSize="10.5sp"
+                    android:visibility="gone" />
 
                 <LinearLayout
                     android:id="@+id/proxyControlsRow"
@@ -401,7 +435,7 @@
                     android:textColor="@color/text_primary"
                     android:textSize="12sp" />
 
-                <!-- Borderless toggle & clear patch cache -->
+                <!-- Borderless toggle, net speed overlay toggle & clear patch cache -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -412,13 +446,25 @@
                         android:id="@+id/btnBorderlessToggle"
                         android:layout_width="0dp"
                         android:layout_height="34dp"
-                        android:layout_marginEnd="6dp"
+                        android:layout_marginEnd="4dp"
                         android:layout_weight="1"
                         android:background="@drawable/bg_action_btn"
                         android:gravity="center"
                         android:text="@string/action_borderless_on"
                         android:textColor="@color/text_primary"
-                        android:textSize="12sp" />
+                        android:textSize="11.5sp" />
+
+                    <TextView
+                        android:id="@+id/btnNetSpeedToggle"
+                        android:layout_width="0dp"
+                        android:layout_height="34dp"
+                        android:layout_marginEnd="4dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_action_btn"
+                        android:gravity="center"
+                        android:text="@string/action_speed_on"
+                        android:textColor="@color/text_primary"
+                        android:textSize="11.5sp" />
 
                     <TextView
                         android:id="@+id/btnClearCache"
@@ -427,9 +473,9 @@
                         android:layout_weight="1"
                         android:background="@drawable/bg_action_btn"
                         android:gravity="center"
-                        android:text="@string/action_clear_cache"
+                        android:text="@string/action_clear_cache_short"
                         android:textColor="@color/text_primary"
-                        android:textSize="12sp" />
+                        android:textSize="11.5sp" />
                 </LinearLayout>
 
                 <!-- Shown when a newer APK release is available -->

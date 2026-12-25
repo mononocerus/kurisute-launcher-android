@@ -43,6 +43,14 @@ class LauncherPrefs(context: Context) {
         get() = sp.getBoolean(KEY_BORDERLESS_ENABLED, true)
         set(value) = sp.edit().putBoolean(KEY_BORDERLESS_ENABLED, value).apply()
 
+    var showNetSpeedOverlay: Boolean
+        get() = sp.getBoolean(KEY_SHOW_NET_SPEED, true)
+        set(value) = sp.edit().putBoolean(KEY_SHOW_NET_SPEED, value).apply()
+
+    var totalProxyBytes: Long
+        get() = sp.getLong(KEY_TOTAL_PROXY_BYTES, 0L).coerceAtLeast(0L)
+        set(value) = sp.edit().putLong(KEY_TOTAL_PROXY_BYTES, value.coerceAtLeast(0L)).apply()
+
     var proxyMode: String
         get() = when (sp.getString(KEY_PROXY_MODE, "direct")) {
             "smart", "mihomo" -> "smart" // map legacy "mihomo" to "smart"
@@ -82,6 +90,8 @@ class LauncherPrefs(context: Context) {
         private const val KEY_RENDER_SCALE = "render_scale"
         private const val KEY_IS_MUTED = "is_muted"
         private const val KEY_BORDERLESS_ENABLED = "borderless_enabled"
+        private const val KEY_SHOW_NET_SPEED = "show_net_speed_overlay"
+        private const val KEY_TOTAL_PROXY_BYTES = "total_proxy_bytes"
         private const val KEY_PROXY_MODE = "proxy_mode"
         private const val KEY_SUB_URL = "subscription_url"
         private const val KEY_SELECTED_NODE = "selected_proxy_node"
