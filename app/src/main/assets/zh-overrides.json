@@ -1,0 +1,22 @@
+{
+  "Eq_ArmorType_1": "重装",
+  "Eq_ArmorType_2": "轻装",
+  "Eq_ArmorType_3": "法衣",
+  "Eq_ArmorType_4": "盾",
+  "Eq_ArmorType_5": "帽子",
+  "Eq_WeaponType_1": "骑士",
+  "Eq_WeaponType_2": "浪人",
+  "Eq_WeaponType_3": "创造",
+  "Eq_WeaponType_4": "佣兵",
+  "Eq_WeaponType_5": "猎人",
+  "Eq_WeaponType_6": "魔导士",
+  "Eq_WeaponType_7": "武者",
+  "Eq_WeaponType_8": "诡计",
+  "Eq_WeaponType_9": "术法",
+  "Skill_10062111_Desc": "【远距离】对选定的敌人造成终末属性魔法伤害（威力：中），并低概率附加“眩晕”状态（中度，仅限本回合）。",
+  "Skill_10062112_Desc": "【中距离】对选定的敌人造成刺突属性物理伤害（威力：大）。",
+  "Skill_10062113_Desc": "【中距离】对选定的敌人造成刺突属性物理伤害和冰霜属性魔法伤害（合计威力：超特大）。",
+  "Skill_10253121_Desc": "【远距离】对敌方全体造成狂热属性魔法伤害（威力：小），并回复我方全体HP。",
+  "Skill_10093121_Desc": "【远距离】对选定的敌人造成刺突属性物理伤害和冰霜属性魔法伤害（合计威力：超特大）。",
+  "Ability_10241131_Desc": "攻击时，低概率使自身的物理攻击力提升（小）。※效果持续2回合。"
+}

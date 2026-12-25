@@ -12,7 +12,8 @@
   - 自动拉取/拦截 `DefaultPackage_<version>.bytes` 并解析 `scene` / `table` / `font` 三个目标 bundle hash；
   - 激活 `GameConfig.languageType = 0`（简体中文）；
   - 使用内置全字库字体 `TIEJILITI` 替换日文 UI 字体 `m_FontData`（解决 Unity WebGL 忽略 `m_FallbackFonts` 导致的中文方框/缺字）；
-  - 使用 `app/src/main/assets/zh-missing-dict.json`（671 条）补全缺失及残留日文假名的中文条目，未收录的空行自动回退日文原文；
+  - 使用 `app/src/main/assets/zh-missing-dict.json`（701 条）补全缺失及残留日文假名的中文条目，叠加 `zh-overrides.json`（20 条强制精校覆盖）并自动补齐技能距离与威力标签，未收录的空行自动回退日文原文；
+  - **免重装双层热更新**：启动时静默及菜单手动「检查词典 / 版本更新」，优先通过 `cdn.jsdelivr.net`（回退 `raw.githubusercontent.com`）拉取最新 `zh-missing-dict.json` 与 `zh-overrides.json`，按 SHA-256 指纹自动刷新 `ETag`/`Last-Modified` 穿透 `UnityCache` 并清理过期缓存；同时通过 GitHub Releases `/latest` 重定向检测新版本 APK（零 API 限流）。
   - 无论中文还是日文模式都通过拦截器返回专属 `ETag` 与 `Last-Modified`，确保 Unity `UnityCache` 在切换语言后立刻生效。
 - **极简悬浮侧滑菜单**：可拖动、自动贴边半透明化的悬浮按钮（`≡`），支持语言切换、帧率、渲染倍率、刷新、回主页、静音开关。
 - **稳定性增强**：开启 `largeHeap` + 硬件加速 + 防休眠 + WebView 渲染进程崩溃自动恢复。

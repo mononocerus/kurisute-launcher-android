@@ -29,6 +29,79 @@ object BundlePatchers {
     private val HEX32_REGEX = Regex("^[0-9a-f]{32}$")
     private val HAS_REAL_KANA_REGEX = Regex("[\\u3040-\\u309F\\u30A1-\\u30FA\\u30FC-\\u30FF]")
 
+    private val SKILL_DESC_ID_REGEX = Regex("^Skill_.*_Desc$", RegexOption.IGNORE_CASE)
+    private val CN_DIST_TAG_REGEX = Regex("[【\\[](近|中|远|遠)距离[】\\]]")
+    private val JP_DIST_TAG_REGEX = Regex("^【(近距離|中距離|遠距離)】")
+    private val CN_TIER_REGEX = Regex("[（(](微小|小|中|大|特大|超特大|极大|極大)[）)]")
+    private val JP_POWER_TIER_REGEX = Regex("（(合計)?威力[：:](微小|小|中|大|特大|超特大|極大)）")
+    private val CN_ATK_OR_DMG_REGEX = Regex("(攻击|伤害)")
+
+    // Default fallback overrides for official dev-draft numbered rows & broken/placeholder CN skill rows
+    val DEFAULT_ZH_CN_OVERRIDES: Map<String, String> = mapOf(
+        "Eq_ArmorType_1" to "重装",
+        "Eq_ArmorType_2" to "轻装",
+        "Eq_ArmorType_3" to "法衣",
+        "Eq_ArmorType_4" to "盾",
+        "Eq_ArmorType_5" to "帽子",
+        "Eq_WeaponType_1" to "骑士",
+        "Eq_WeaponType_2" to "浪人",
+        "Eq_WeaponType_3" to "创造",
+        "Eq_WeaponType_4" to "佣兵",
+        "Eq_WeaponType_5" to "猎人",
+        "Eq_WeaponType_6" to "魔导士",
+        "Eq_WeaponType_7" to "武者",
+        "Eq_WeaponType_8" to "诡计",
+        "Eq_WeaponType_9" to "术法",
+        "Skill_10062111_Desc" to "【远距离】对选定的敌人造成终末属性魔法伤害（威力：中），并低概率附加“眩晕”状态（中度，仅限本回合）。",
+        "Skill_10062112_Desc" to "【中距离】对选定的敌人造成刺突属性物理伤害（威力：大）。",
+        "Skill_10062113_Desc" to "【中距离】对选定的敌人造成刺突属性物理伤害和冰霜属性魔法伤害（合计威力：超特大）。",
+        "Skill_10253121_Desc" to "【远距离】对敌方全体造成狂热属性魔法伤害（威力：小），并回复我方全体HP。",
+        "Skill_10093121_Desc" to "【远距离】对选定的敌人造成刺突属性物理伤害和冰霜属性魔法伤害（合计威力：超特大）。",
+        "Ability_10241131_Desc" to "攻击时，低概率使自身的物理攻击力提升（小）。※效果持续2回合。"
+    )
+
+    private fun enrichSkillDescCn(id: String, cn: String, jp: String): String {
+        if (!SKILL_DESC_ID_REGEX.matches(id) || cn.isEmpty() || jp.isEmpty()) return cn
+        var out = cn
+
+        // 1. Prepend missing distance tag 【近距离】/【中距离】/【远距离】 from JP column
+        if (!CN_DIST_TAG_REGEX.containsMatchIn(out)) {
+            val dm = JP_DIST_TAG_REGEX.find(jp)
+            if (dm != null) {
+                val distCn = when (dm.groupValues[1]) {
+                    "近距離" -> "近距离"
+                    "中距離" -> "中距离"
+                    else -> "远距离"
+                }
+                out = "【$distCn】$out"
+            }
+        }
+
+        // 2. Sync missing power tier （威力：...） or （合计威力：...） from JP column
+        if (!out.contains("威力") && !CN_TIER_REGEX.containsMatchIn(out)) {
+            val pm = JP_POWER_TIER_REGEX.find(jp)
+            if (pm != null) {
+                val prefix = if (pm.groupValues[1].isNotEmpty()) "合计威力：" else "威力："
+                val tier = if (pm.groupValues[2] == "極大") "极大" else pm.groupValues[2]
+                val tag = "（$prefix$tier）"
+                val atkMatch = CN_ATK_OR_DMG_REGEX.find(out)
+                out = if (atkMatch != null) {
+                    val idx = atkMatch.range.last + 1
+                    out.substring(0, idx) + tag + out.substring(idx)
+                } else {
+                    val dotIdx = out.indexOf('。')
+                    if (dotIdx >= 0) {
+                        out.substring(0, dotIdx) + tag + out.substring(dotIdx)
+                    } else {
+                        out + tag
+                    }
+                }
+            }
+        }
+
+        return out
+    }
+
     private val CMAP_BYTES = "cmap".toByteArray(Charsets.ISO_8859_1)
 
     // ============ YooAsset Manifest Parser ============
@@ -250,7 +323,11 @@ object BundlePatchers {
         return out.toByteArray()
     }
 
-    fun patchTableBundle(rawBuf: ByteArray, zhMissingDict: Map<String, String>): UnityFsBundle {
+    fun patchTableBundle(
+        rawBuf: ByteArray,
+        zhMissingDict: Map<String, String>,
+        zhOverrides: Map<String, String> = DEFAULT_ZH_CN_OVERRIDES
+    ): UnityFsBundle {
         val bundle = UnityFsCodec.readUnityFS(rawBuf)
         val node = bundle.nodes[0]
         val buf = node.bytes
@@ -278,12 +355,20 @@ object BundlePatchers {
                 val id = if (idCol >= 0) row[idCol] else ""
                 var valStr = row[cnCol]
                 val jpVal = if (jpCol >= 0) row[jpCol] else ""
-                if (valStr.isEmpty() || HAS_REAL_KANA_REGEX.containsMatchIn(valStr)) {
-                    val patch = if (id.isNotEmpty()) zhMissingDict[id] else null
-                    if (patch != null) {
-                        valStr = patch
-                    } else if (valStr.isEmpty() && jpVal.isNotEmpty()) {
-                        valStr = jpVal
+                val overrideVal = if (id.isNotEmpty()) zhOverrides[id] else null
+                if (overrideVal != null) {
+                    valStr = overrideVal
+                } else {
+                    if (valStr.isEmpty() || HAS_REAL_KANA_REGEX.containsMatchIn(valStr)) {
+                        val patch = if (id.isNotEmpty()) zhMissingDict[id] else null
+                        if (patch != null) {
+                            valStr = patch
+                        } else if (valStr.isEmpty() && jpVal.isNotEmpty()) {
+                            valStr = jpVal
+                        }
+                    }
+                    if (id.isNotEmpty() && valStr.isNotEmpty() && jpVal.isNotEmpty()) {
+                        valStr = enrichSkillDescCn(id, valStr, jpVal)
                     }
                 }
                 row[cnCol] = valStr

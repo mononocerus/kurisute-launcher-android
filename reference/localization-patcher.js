@@ -5,9 +5,88 @@ const path = require('path');
 
 const R18_RES_BASE = 'https://d1yl2keu90rg3.cloudfront.net/r18/resources/';
 const PATCH_SCHEME = 'kurisute-res';
-const PATCH_REV = 'v5';
+const PATCH_REV = 'v7';
 const HAS_JP_OR_CJK = /[\u3040-\u30FF\u4E00-\u9FFF]/;
 const HAS_REAL_KANA = /[\u3040-\u309F\u30A1-\u30FA\u30FC-\u30FF]/;
+
+// Unconditional overrides for official dev-draft numbered rows in CN column
+const ZH_CN_OVERRIDES = {
+  Eq_ArmorType_1: '重装',
+  Eq_ArmorType_2: '轻装',
+  Eq_ArmorType_3: '法衣',
+  Eq_ArmorType_4: '盾',
+  Eq_ArmorType_5: '帽子',
+  Eq_WeaponType_1: '骑士',
+  Eq_WeaponType_2: '浪人',
+  Eq_WeaponType_3: '创造',
+  Eq_WeaponType_4: '佣兵',
+  Eq_WeaponType_5: '猎人',
+  Eq_WeaponType_6: '魔导士',
+  Eq_WeaponType_7: '武者',
+  Eq_WeaponType_8: '诡计',
+  Eq_WeaponType_9: '术法',
+  // Factually broken or placeholder official CN skill/ability rows
+  Skill_10062111_Desc: '【远距离】对选定的敌人造成终末属性魔法伤害（威力：中），并低概率附加“眩晕”状态（中度，仅限本回合）。',
+  Skill_10062112_Desc: '【中距离】对选定的敌人造成刺突属性物理伤害（威力：大）。',
+  Skill_10062113_Desc: '【中距离】对选定的敌人造成刺突属性物理伤害和冰霜属性魔法伤害（合计威力：超特大）。',
+  Skill_10253121_Desc: '【远距离】对敌方全体造成狂热属性魔法伤害（威力：小），并回复我方全体HP。',
+  Skill_10093121_Desc: '【远距离】对选定的敌人造成刺突属性物理伤害和冰霜属性魔法伤害（合计威力：超特大）。',
+  Ability_10241131_Desc: '攻击时，低概率使自身的物理攻击力提升（小）。※效果持续2回合。'
+};
+
+function resolveAssetPath(filename) {
+  const candidates = [
+    path.join(__dirname, '..', 'assets', filename),
+    path.resolve(__dirname, '..', '..', 'src', 'assets', filename)
+  ];
+  if (process.resourcesPath) {
+    candidates.push(path.join(process.resourcesPath, 'app.asar', 'src', 'assets', filename));
+  }
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p)) return p;
+    } catch (_) {}
+  }
+  return candidates[0];
+}
+
+function enrichSkillDescCn(id, cn, jp) {
+  if (!/^Skill_.*_Desc$/i.test(id) || !cn || !jp) return cn;
+  let out = cn;
+
+  // 1. Prepend missing distance tag 【近距离】/【中距离】/【远距离】 from JP column
+  if (!/[【\[](近|中|远|遠)距离[】\]]/.test(out)) {
+    const dm = jp.match(/^【(近距離|中距離|遠距離)】/);
+    if (dm) {
+      const distMap = { '近距離': '近距离', '中距離': '中距离', '遠距離': '远距离' };
+      out = `【${distMap[dm[1]]}】${out}`;
+    }
+  }
+
+  // 2. Sync missing power tier （威力：...） or （合计威力：...） from JP column
+  if (!out.includes('威力') && !/[（(](微小|小|中|大|特大|超特大|极大|極大)[）)]/.test(out)) {
+    const pm = jp.match(/（(合計)?威力[：:](微小|小|中|大|特大|超特大|極大)）/);
+    if (pm) {
+      const prefix = pm[1] ? '合计威力：' : '威力：';
+      const tier = pm[2] === '極大' ? '极大' : pm[2];
+      const tag = `（${prefix}${tier}）`;
+      const atkMatch = /(攻击|伤害)/.exec(out);
+      if (atkMatch) {
+        const idx = atkMatch.index + atkMatch[0].length;
+        out = out.slice(0, idx) + tag + out.slice(idx);
+      } else {
+        const dotIdx = out.indexOf('。');
+        if (dotIdx >= 0) {
+          out = out.slice(0, dotIdx) + tag + out.slice(dotIdx);
+        } else {
+          out = out + tag;
+        }
+      }
+    }
+  }
+
+  return out;
+}
 
 const TARGET_BUNDLES = {
   scene: 'defaultpackage_assets_localresources_scene.bundle',
@@ -38,7 +117,7 @@ let cachedEnUiDict = null;
 function getEnUiDict() {
   if (!cachedEnUiDict) {
     try {
-      const dictPath = path.join(__dirname, '..', 'assets', 'en-ui-dict.json');
+      const dictPath = resolveAssetPath('en-ui-dict.json');
       if (fs.existsSync(dictPath)) {
         cachedEnUiDict = JSON.parse(fs.readFileSync(dictPath, 'utf8'));
       } else {
@@ -56,7 +135,7 @@ let cachedZhMissingDict = null;
 function getZhMissingDict() {
   if (!cachedZhMissingDict) {
     try {
-      const dictPath = path.join(__dirname, '..', 'assets', 'zh-missing-dict.json');
+      const dictPath = resolveAssetPath('zh-missing-dict.json');
       if (fs.existsSync(dictPath)) {
         cachedZhMissingDict = JSON.parse(fs.readFileSync(dictPath, 'utf8'));
       } else {
@@ -78,7 +157,7 @@ function getNameGlossary() {
     let aliases = {};
     let entries = [];
     try {
-      const glossaryPath = path.join(__dirname, '..', 'assets', 'name-glossary.json');
+      const glossaryPath = resolveAssetPath('name-glossary.json');
       if (fs.existsSync(glossaryPath)) {
         const raw = JSON.parse(fs.readFileSync(glossaryPath, 'utf8'));
         entries = Array.isArray(raw && raw.entries) ? raw.entries : [];
@@ -810,18 +889,32 @@ function patchTableBundle(rawBuf, style = 'sc', { autoCache = null } = {}) {
     } else {
       if (cnCol < 0) continue;
       let filledMissing = 0;
+      let overridden = 0;
+      let enrichedSkills = 0;
       for (let r = 4; r < table.rows.length; r++) {
         const row = table.rows[r];
         const id = idCol >= 0 ? (row[idCol] || '') : '';
         let val = row[cnCol] || '';
         const jpVal = jpCol >= 0 ? (row[jpCol] || '') : '';
-        if (!val || HAS_REAL_KANA.test(val)) {
-          const patch = id ? (zhMissingDict[id] || autoZh[id]) : null;
-          if (patch) {
-            val = patch;
-            filledMissing++;
-          } else if (!val && jpVal) {
-            val = jpVal;
+        if (id && Object.prototype.hasOwnProperty.call(ZH_CN_OVERRIDES, id)) {
+          val = ZH_CN_OVERRIDES[id];
+          overridden++;
+        } else {
+          if (!val || HAS_REAL_KANA.test(val)) {
+            const patch = id ? (zhMissingDict[id] || autoZh[id]) : null;
+            if (patch) {
+              val = patch;
+              filledMissing++;
+            } else if (!val && jpVal) {
+              val = jpVal;
+            }
+          }
+          if (id && val && jpVal) {
+            const enriched = enrichSkillDescCn(id, val, jpVal);
+            if (enriched !== val) {
+              val = enriched;
+              enrichedSkills++;
+            }
           }
         }
         if (val && convertTw) {
@@ -829,7 +922,7 @@ function patchTableBundle(rawBuf, style = 'sc', { autoCache = null } = {}) {
         }
         row[cnCol] = val;
       }
-      console.log(`[Localization] Patched Chinese table (${style}), filled ${filledMissing} missing/JP rows`);
+      console.log(`[Localization] Patched Chinese table (${style}), filled ${filledMissing} missing/JP rows, overridden ${overridden} class/armor rows, enriched ${enrichedSkills} skill descs`);
     }
 
     const newData = serializeGameTable(table);
@@ -882,6 +975,38 @@ class LocalizationPatcher {
     this.attemptedIncremental = new Set();
     this._loadCachedHashes();
     this._loadAutoCache();
+    this._pruneObsoleteBundles();
+  }
+
+  _pruneObsoleteBundles() {
+    try {
+      if (!fs.existsSync(this.cacheDir)) return;
+      const activeHashes = new Set(Object.values(this.hashes).filter(Boolean));
+      let removed = 0;
+      for (const f of fs.readdirSync(this.cacheDir)) {
+        if (!f.endsWith('.bundle')) continue;
+        let stale = false;
+        const revMatch = /-v(\d+)\.bundle$/i.exec(f);
+        if (revMatch && `v${revMatch[1]}` !== PATCH_REV) {
+          stale = true;
+        }
+        if (!stale && activeHashes.size > 0) {
+          const hashMatch = /(?:^|-)([0-9a-f]{32})(?:-|\.bundle$)/i.exec(f);
+          if (hashMatch && !activeHashes.has(hashMatch[1])) {
+            stale = true;
+          }
+        }
+        if (stale) {
+          try {
+            fs.unlinkSync(path.join(this.cacheDir, f));
+            removed++;
+          } catch (_) {}
+        }
+      }
+      if (removed > 0) {
+        console.log(`[Localization] Cleaned up ${removed} obsolete cached bundle(s)`);
+      }
+    } catch (_) {}
   }
 
   _loadAutoCache() {
@@ -1127,6 +1252,7 @@ class LocalizationPatcher {
         fs.mkdirSync(this.cacheDir, { recursive: true });
         fs.writeFileSync(this.manifestCacheFile, JSON.stringify(this.hashes, null, 2), 'utf8');
       } catch (_) {}
+      this._pruneObsoleteBundles();
     }
   }
 

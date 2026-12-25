@@ -1,7 +1,9 @@
 package com.kurisute.launcher
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -34,6 +36,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.kurisute.launcher.patcher.HotUpdateManager
 import com.kurisute.launcher.patcher.LocalizationPatcher
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -50,6 +53,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private lateinit var prefs: LauncherPrefs
+    private lateinit var hotUpdateManager: HotUpdateManager
     private lateinit var localizationPatcher: LocalizationPatcher
 
     private lateinit var rootContainer: FrameLayout
@@ -72,6 +76,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnReload: TextView
     private lateinit var btnHome: TextView
     private lateinit var btnMute: TextView
+    private lateinit var btnCheckUpdate: TextView
+    private lateinit var btnAppUpdateBanner: TextView
+    private lateinit var tvFooterInfo: TextView
+
+    private var appVersionName: String = "1.1.0"
+    private var latestDownloadUrl: String? = null
+    private var isCheckingUpdate = false
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val fadeFabRunnable = Runnable {
@@ -92,7 +103,13 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         prefs = LauncherPrefs(this)
-        localizationPatcher = LocalizationPatcher(this) { readyCount, isPatching ->
+        hotUpdateManager = HotUpdateManager(this)
+        appVersionName = try {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.1.0"
+        } catch (_: Exception) {
+            "1.1.0"
+        }
+        localizationPatcher = LocalizationPatcher(this, hotUpdateManager) { readyCount, isPatching ->
             runOnUiThread {
                 lastReadyCount = readyCount
                 lastIsPatching = isPatching
@@ -109,9 +126,12 @@ class MainActivity : AppCompatActivity() {
         createAndAttachWebView(GAME_URL)
         refreshMenuUi()
 
-        // Pre-fetch YooAsset manifest hashes in the background so patches are ready immediately
+        // Pre-fetch YooAsset manifest hashes & silently check dictionary/APK hot-updates
         lifecycleScope.launch {
             localizationPatcher.refreshManifest()
+        }
+        lifecycleScope.launch {
+            runSilentHotUpdateCheck()
         }
     }
 
@@ -157,6 +177,9 @@ class MainActivity : AppCompatActivity() {
         btnReload = findViewById(R.id.btnReload)
         btnHome = findViewById(R.id.btnHome)
         btnMute = findViewById(R.id.btnMute)
+        btnCheckUpdate = findViewById(R.id.btnCheckUpdate)
+        btnAppUpdateBanner = findViewById(R.id.btnAppUpdateBanner)
+        tvFooterInfo = findViewById(R.id.tvFooterInfo)
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -368,6 +391,85 @@ class MainActivity : AppCompatActivity() {
             }
             refreshMenuUi()
         }
+
+        btnCheckUpdate.setOnClickListener {
+            if (isCheckingUpdate) return@setOnClickListener
+            lifecycleScope.launch {
+                runManualUpdateCheck()
+            }
+        }
+
+        btnAppUpdateBanner.setOnClickListener {
+            val url = latestDownloadUrl ?: return@setOnClickListener
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private suspend fun runSilentHotUpdateCheck() {
+        val dictRes = hotUpdateManager.checkDictUpdate()
+        if (dictRes.updated) {
+            val count = localizationPatcher.reloadDictionaries()
+            updateFooterInfo()
+            showToast(getString(R.string.toast_dict_updated_startup, count))
+        }
+        val appRes = hotUpdateManager.checkAppUpdate(appVersionName)
+        if (appRes.hasUpdate && !appRes.latestTag.isNullOrEmpty()) {
+            showNewVersionBanner(appRes.latestTag, appRes.downloadUrl ?: appRes.releaseUrl)
+            showToast(getString(R.string.toast_new_apk_found, appRes.latestTag))
+        }
+    }
+
+    private suspend fun runManualUpdateCheck() {
+        isCheckingUpdate = true
+        btnCheckUpdate.isEnabled = false
+        btnCheckUpdate.text = getString(R.string.action_checking_update)
+        try {
+            val dictRes = hotUpdateManager.checkDictUpdate()
+            val appRes = hotUpdateManager.checkAppUpdate(appVersionName)
+            if (appRes.hasUpdate && !appRes.latestTag.isNullOrEmpty()) {
+                showNewVersionBanner(appRes.latestTag, appRes.downloadUrl ?: appRes.releaseUrl)
+            }
+            when {
+                dictRes.updated -> {
+                    val count = localizationPatcher.reloadDictionaries()
+                    updateFooterInfo()
+                    showToast(getString(R.string.toast_dict_updated_reloading, count))
+                    setMenuOpen(false)
+                    webView?.reload()
+                }
+                dictRes.error != null && appRes.error != null -> {
+                    showToast(getString(R.string.toast_update_failed))
+                }
+                appRes.hasUpdate && !appRes.latestTag.isNullOrEmpty() -> {
+                    showToast(getString(R.string.toast_new_apk_found, appRes.latestTag))
+                }
+                else -> {
+                    showToast(getString(R.string.toast_already_latest, localizationPatcher.getDictEntryCount()))
+                }
+            }
+        } finally {
+            isCheckingUpdate = false
+            btnCheckUpdate.isEnabled = true
+            btnCheckUpdate.text = getString(R.string.action_check_update)
+        }
+    }
+
+    private fun showNewVersionBanner(tag: String, url: String) {
+        latestDownloadUrl = url
+        btnAppUpdateBanner.text = getString(R.string.banner_new_version, tag)
+        btnAppUpdateBanner.visibility = View.VISIBLE
+    }
+
+    private fun updateFooterInfo() {
+        tvFooterInfo.text = getString(
+            R.string.footer_version_info,
+            appVersionName,
+            localizationPatcher.getDictEntryCount(),
+            getString(R.string.proxy_hint)
+        )
     }
 
     private fun switchFps(fps: Int) {
@@ -416,6 +518,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         updateStatusText()
+        updateFooterInfo()
     }
 
     private fun applySegmentStyle(view: TextView, selected: Boolean) {

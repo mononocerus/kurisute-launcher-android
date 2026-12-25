@@ -275,13 +275,38 @@
                         android:textSize="12sp" />
                 </LinearLayout>
 
+                <!-- Hot-update dictionary & APK version check -->
+                <TextView
+                    android:id="@+id/btnCheckUpdate"
+                    android:layout_width="match_parent"
+                    android:layout_height="34dp"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/bg_action_btn"
+                    android:gravity="center"
+                    android:text="@string/action_check_update"
+                    android:textColor="@color/text_primary"
+                    android:textSize="12sp" />
+
+                <!-- Shown when a newer APK release is available -->
+                <TextView
+                    android:id="@+id/btnAppUpdateBanner"
+                    android:layout_width="match_parent"
+                    android:layout_height="34dp"
+                    android:layout_marginTop="8dp"
+                    android:background="@drawable/bg_seg_selected"
+                    android:gravity="center"
+                    android:textColor="@color/text_primary"
+                    android:textSize="12sp"
+                    android:visibility="gone" />
+
                 <View
                     android:layout_width="match_parent"
                     android:layout_height="0dp"
                     android:layout_weight="1" />
 
-                <!-- Bottom proxy hint -->
+                <!-- Bottom version & proxy hint -->
                 <TextView
+                    android:id="@+id/tvFooterInfo"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="14dp"

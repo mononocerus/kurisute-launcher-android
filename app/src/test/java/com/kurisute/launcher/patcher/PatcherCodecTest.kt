@@ -254,4 +254,59 @@ class PatcherCodecTest {
         assertEquals("未収録JP", parsedTable.rows[6][1])
         assertEquals("正常中文", parsedTable.rows[7][1])
     }
+
+    @Test
+    fun patchTableBundle_appliesOverridesAndEnrichesSkillDescriptions() {
+        val rows = mutableListOf(
+            arrayOf("ID", "CN", "JP"),
+            arrayOf("string", "string", "string"),
+            arrayOf("ID", "CN", "JP"),
+            arrayOf("desc", "desc", "desc"),
+            arrayOf("Eq_ArmorType_1", "重装1", "重装"),
+            arrayOf("Skill_10062112_Desc", "错误旧文本", "【中距離】敵に刺突属性物理ダメージ（威力：大）。"),
+            arrayOf("Skill_99999999_Desc", "对选定的敌人造成斩属性物理伤害。", "【中距離】敵に斬属性物理ダメージ（威力：大）。"),
+            arrayOf("Skill_99999998_Desc", "【远距离】对敌方造成复合伤害。", "【遠距離】敵に複合ダメージ（合計威力：超特大）。")
+        )
+        val tableData = BundlePatchers.serializeGameTable(BundlePatchers.GameTable(rows.size.toLong(), 3, rows))
+        val nameBytes = "Language".toByteArray(Charsets.UTF_8)
+        val nameBlockLen = (4 + nameBytes.size + 3) and 3.inv()
+        val padLen = (4 - (tableData.size and 3)) and 3
+        val textAsset = ByteArray(nameBlockLen + 4 + tableData.size + padLen)
+        BinaryIO.putU32LE(textAsset, 0, nameBytes.size.toLong())
+        System.arraycopy(nameBytes, 0, textAsset, 4, nameBytes.size)
+        BinaryIO.putU32LE(textAsset, nameBlockLen, tableData.size.toLong())
+        System.arraycopy(tableData, 0, textAsset, nameBlockLen + 4, tableData.size)
+
+        val sfBytes = buildSyntheticSerializedFileV22(listOf(49 to textAsset))
+        val rawBundle = UnityFsCodec.writeUnityFSBytes(
+            UnityFsBundle(
+                prefix = ByteArray(0),
+                version = 8L,
+                unityVer = "5.x.x",
+                genVer = "2022.3.10f1",
+                flags = 0x240L,
+                nodes = listOf(UnityFsNode("CAB-table", 0L, sfBytes))
+            )
+        )
+
+        val patched = BundlePatchers.patchTableBundle(rawBundle, emptyMap(), BundlePatchers.DEFAULT_ZH_CN_OVERRIDES)
+        val outBuf = patched.nodes[0].bytes
+        val sf = SerializedFileCodec.parseSerializedFile(outBuf)
+        val obj = sf.objects[0]
+        val newLen = BinaryIO.u32LE(outBuf, obj.offset + nameBlockLen).toInt()
+        val parsedTable = BundlePatchers.parseGameTable(outBuf, obj.offset + nameBlockLen + 4, newLen)
+
+        assertEquals("重装", parsedTable.rows[4][1])
+        assertEquals("【中距离】对选定的敌人造成刺突属性物理伤害（威力：大）。", parsedTable.rows[5][1])
+        assertEquals("【中距离】对选定的敌人造成斩属性物理伤害（威力：大）。", parsedTable.rows[6][1])
+        assertEquals("【远距离】对敌方造成复合伤害（合计威力：超特大）。", parsedTable.rows[7][1])
+    }
+
+    @Test
+    fun hotUpdate_compareSemVerHandlesVersionsCorrectly() {
+        assertTrue(HotUpdateManager.compareSemVer("v1.1.0", "1.0.0") > 0)
+        assertTrue(HotUpdateManager.compareSemVer("v1.10.0", "v1.2.0") > 0)
+        assertEquals(0, HotUpdateManager.compareSemVer("v1.1.0", "1.1.0"))
+        assertTrue(HotUpdateManager.compareSemVer("1.0.0", "1.0.1") < 0)
+    }
 }

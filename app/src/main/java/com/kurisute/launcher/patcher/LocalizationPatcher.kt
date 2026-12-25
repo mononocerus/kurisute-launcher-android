@@ -29,17 +29,18 @@ import java.util.concurrent.TimeUnit
  */
 class LocalizationPatcher(
     private val context: Context,
+    private val hotUpdateManager: HotUpdateManager,
     private val onStatusChanged: (readyCount: Int, isPatching: Boolean) -> Unit
 ) {
 
     companion object {
         private const val TAG = "LocalizationPatcher"
         const val R18_RES_BASE = "https://d1yl2keu90rg3.cloudfront.net/r18/resources/"
-        private const val PATCH_REV = "v1"
+        private const val PATCH_REV = "v2"
         private const val BROWSER_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
 
-        private const val TS_SC = 1798000001000L
+        private const val TS_SC = 1798000011000L
         private const val TS_ORIG = 1798000004000L
 
         private val VERSION_REGEX = Regex("^[\\w.-]{1,64}$")
@@ -61,28 +62,34 @@ class LocalizationPatcher(
     private val hashToKind = ConcurrentHashMap<String, String>()
     private val inFlight = ConcurrentHashMap<String, CompletableFuture<File>>()
 
-    private val zhMissingDict: Map<String, String> by lazy { loadZhMissingDict() }
+    @Volatile
+    private var effectiveDicts: HotUpdateManager.EffectiveDictionaries =
+        hotUpdateManager.loadEffectiveDictionaries()
 
     init {
+        Log.i(
+            TAG,
+            "Loaded dictionaries fp=${effectiveDicts.fingerprint} " +
+                "(missing=${effectiveDicts.missingDict.size}, overrides=${effectiveDicts.overrides.size})"
+        )
         loadCachedHashes()
+        // Reclaim stale bundles from older PATCH_REV or older dictionary fingerprints right away
+        cleanupStaleBundles(currentActiveHashes())
     }
 
-    private fun loadZhMissingDict(): Map<String, String> {
-        return try {
-            val text = context.assets.open("zh-missing-dict.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val json = JSONObject(text)
-            val map = HashMap<String, String>(json.length())
-            val keys = json.keys()
-            while (keys.hasNext()) {
-                val k = keys.next()
-                map[k] = json.optString(k, "")
-            }
-            Log.i(TAG, "Loaded zh-missing-dict.json (${map.size} entries)")
-            map
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to load zh-missing-dict.json: ${e.message}")
-            emptyMap()
-        }
+    private fun currentActiveHashes(): Set<String> = synchronized(hashLock) { hashes.values.toSet() }
+
+    fun getDictEntryCount(): Int = effectiveDicts.missingDict.size
+
+    fun reloadDictionaries(): Int {
+        effectiveDicts = hotUpdateManager.loadEffectiveDictionaries()
+        cleanupStaleBundles(currentActiveHashes())
+        Log.i(
+            TAG,
+            "Reloaded dictionaries fp=${effectiveDicts.fingerprint} " +
+                "(missing=${effectiveDicts.missingDict.size}, overrides=${effectiveDicts.overrides.size})"
+        )
+        return effectiveDicts.missingDict.size
     }
 
     private fun loadCachedHashes() {
@@ -141,14 +148,23 @@ class LocalizationPatcher(
     }
 
     private fun cleanupStaleBundles(activeHashes: Set<String>) {
-        if (activeHashes.isEmpty()) return
+        val fp = effectiveDicts.fingerprint
         try {
             val files = cacheDir.listFiles() ?: return
             for (f in files) {
-                if (!f.name.endsWith(".bundle")) continue
-                val keep = activeHashes.any { h -> f.name.contains(h) }
-                if (!keep) {
+                val name = f.name
+                if (!name.endsWith(".bundle")) continue
+                if (activeHashes.isNotEmpty() && activeHashes.none { h -> name.contains(h) }) {
                     f.delete()
+                    continue
+                }
+                if (!name.startsWith("raw-")) {
+                    val isCurrent = name.endsWith("-font-$PATCH_REV.bundle") ||
+                        name.endsWith("-scene-sc-$PATCH_REV.bundle") ||
+                        name.endsWith("-table-sc-$PATCH_REV-$fp.bundle")
+                    if (!isCurrent) {
+                        f.delete()
+                    }
                 }
             }
         } catch (_: Exception) {
@@ -260,13 +276,23 @@ class LocalizationPatcher(
         // CRITICAL: ALWAYS intercept all 3 bundles in BOTH modes (sc and orig) so distinct
         // ETags and Last-Modified timestamps invalidate Unity's IndexedDB UnityCache on toggle.
         val style = if (isChineseMode) "sc" else "orig"
+        val dicts = effectiveDicts
         return try {
-            val file = getOrBuildBundleFile(kind, style, hash, url)
+            val file = getOrBuildBundleFile(kind, style, hash, url, dicts)
             val headers = buildCorsHeaders(reqOrigin)
             headers["Content-Type"] = "application/octet-stream"
             headers["Content-Length"] = file.length().toString()
-            headers["ETag"] = "\"kurisute-$kind-$style-$PATCH_REV-$hash\""
-            headers["Last-Modified"] = formatHttpDate(if (style == "sc") TS_SC else TS_ORIG)
+            headers["ETag"] = if (kind == "table" && style == "sc") {
+                "\"kurisute-table-sc-$PATCH_REV-${dicts.fingerprint}-$hash\""
+            } else {
+                "\"kurisute-$kind-$style-$PATCH_REV-$hash\""
+            }
+            val lastModMs = when {
+                style != "sc" -> TS_ORIG
+                kind == "table" -> TS_SC + hotUpdateManager.getTableTimestampOffsetMs()
+                else -> TS_SC
+            }
+            headers["Last-Modified"] = formatHttpDate(lastModMs)
             headers["Cache-Control"] = "no-cache"
 
             val stream = if (method == "HEAD") {
@@ -283,11 +309,18 @@ class LocalizationPatcher(
         }
     }
 
-    private fun getOrBuildBundleFile(kind: String, style: String, hash: String, origUrl: String): File {
+    private fun getOrBuildBundleFile(
+        kind: String,
+        style: String,
+        hash: String,
+        origUrl: String,
+        dicts: HotUpdateManager.EffectiveDictionaries
+    ): File {
         cacheDir.mkdirs()
         val cacheName = when {
             style == "orig" -> "raw-$kind-$hash.bundle"
             kind == "font" -> "$hash-font-$PATCH_REV.bundle"
+            kind == "table" -> "$hash-table-sc-$PATCH_REV-${dicts.fingerprint}.bundle"
             else -> "$hash-$kind-$style-$PATCH_REV.bundle"
         }
         val cacheFile = File(cacheDir, cacheName)
@@ -320,7 +353,11 @@ class LocalizationPatcher(
                     FileOutputStream(tmpFile).buffered().use { UnityFsCodec.writeUnityFS(patched, it) }
                 }
                 kind == "table" -> {
-                    val patched = BundlePatchers.patchTableBundle(rawBytes, zhMissingDict)
+                    val patched = BundlePatchers.patchTableBundle(
+                        rawBytes,
+                        dicts.missingDict,
+                        dicts.overrides
+                    )
                     FileOutputStream(tmpFile).buffered().use { UnityFsCodec.writeUnityFS(patched, it) }
                 }
                 else -> {
