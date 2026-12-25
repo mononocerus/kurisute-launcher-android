@@ -84,10 +84,16 @@ class MihomoProxyManager(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36" to "Chrome"
         )
 
-        private val BYPASS_RULES = listOf(
+        private val SMART_BYPASS_RULES = listOf(
             "d1yl2keu90rg3.cloudfront.net",
             "games.mofushippo.com",
             "*.mofushippo.com",
+            "localhost",
+            "127.0.0.1",
+            "<local>"
+        )
+
+        private val ALWAYS_BYPASS_RULES = listOf(
             "localhost",
             "127.0.0.1",
             "<local>"
@@ -480,11 +486,10 @@ class MihomoProxyManager(
                     "proxies" to names
                 )
             ),
-            "rules" to listOf(
-                "DOMAIN,d1yl2keu90rg3.cloudfront.net,DIRECT",
-                "DOMAIN-SUFFIX,mofushippo.com,DIRECT",
-                "MATCH,DMM"
-            )
+            // Route everything sent into Mihomo via the selected Japan node.
+            // Smart mode keeps large WebView game assets direct via ProxyController bypass rules;
+            // Always mode routes everything (including CloudFront / one-time bundles) through Mihomo.
+            "rules" to listOf("MATCH,DMM")
         )
         configFile.writeText(SubscriptionParser.dumpYaml(cfg), Charsets.UTF_8)
 
@@ -667,15 +672,16 @@ class MihomoProxyManager(
             } else {
                 startMihomo()
             }
+            val bypassRules = if (prefs.proxyMode == "always") ALWAYS_BYPASS_RULES else SMART_BYPASS_RULES
             val configBuilder = ProxyConfig.Builder()
                 .addProxyRule("http://127.0.0.1:$port")
-            for (rule in BYPASS_RULES) {
+            for (rule in bypassRules) {
                 configBuilder.addBypassRule(rule)
             }
             val proxyConfig = configBuilder.build()
             withContext(Dispatchers.Main) {
                 ProxyController.getInstance().setProxyOverride(proxyConfig, mainExecutor) {
-                    Log.i(TAG, "ProxyController applied ($reason) -> 127.0.0.1:$port")
+                    Log.i(TAG, "ProxyController applied ($reason, mode=${prefs.proxyMode}) -> 127.0.0.1:$port")
                 }
             }
             proxyActive = true

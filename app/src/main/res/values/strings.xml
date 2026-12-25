@@ -16,7 +16,8 @@
 
     <string name="label_scale">渲染倍率</string>
     <string name="scale_10">1.0x 清晰</string>
-    <string name="scale_08">0.8x 低发热</string>
+    <string name="scale_08">0.8x 省电</string>
+    <string name="scale_06">0.6x 极省</string>
 
     <string name="label_actions">快捷操作</string>
     <string name="action_reload">刷新</string>
@@ -50,7 +51,7 @@
     <string name="toast_cache_cleared">已清理 %1$d 个补丁缓存（登录态已保留），正在重载…</string>
     <string name="loading_page">正在加载页面…</string>
     <string name="loading_proxy">正在启动登录代理…</string>
-    <string name="loading_patch">正在下载并补丁 %1$s…</string>
+    <string name="loading_patch">正在处理 %1$s…</string>
     <string name="toast_region_blocked">检测到 DMM 地区限制，可在菜单中切换日本节点或重新拉取订阅</string>
     <string name="banner_new_version">发现新版本 %1$s · 点击下载</string>
     <string name="toast_dict_updated_reloading">已热更新词典（共 %1$d 条），正在重载…</string>

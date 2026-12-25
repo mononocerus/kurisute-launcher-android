@@ -21,7 +21,12 @@ object GameScriptBuilder {
         borderlessEnabled: Boolean = true
     ): String {
         val safeFps = if (fgFps == 60) 60 else 30
-        val scaleStr = String.format(Locale.US, "%.2f", if (renderScale < 0.9f) 0.8f else 1.0f)
+        val safeScale = when {
+            renderScale < 0.7f -> 0.6f
+            renderScale < 0.9f -> 0.8f
+            else -> 1.0f
+        }
+        val scaleStr = String.format(Locale.US, "%.2f", safeScale)
         val mutedJs = if (muted) "true" else "false"
         val borderlessJs = if (borderlessEnabled) "true" else "false"
 

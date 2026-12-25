@@ -10,9 +10,12 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.net.InetSocketAddress
+import java.net.Proxy
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -30,6 +33,7 @@ import java.util.concurrent.TimeUnit
 class LocalizationPatcher(
     private val context: Context,
     private val hotUpdateManager: HotUpdateManager,
+    private val proxyPortProvider: () -> Int? = { null },
     private val onStatusChanged: (readyCount: Int, activePatchLabel: String?) -> Unit
 ) {
 
@@ -62,6 +66,7 @@ class LocalizationPatcher(
     private val hashToKind = ConcurrentHashMap<String, String>()
     private val inFlight = ConcurrentHashMap<String, CompletableFuture<File>>()
     private val activeKinds = ConcurrentHashMap.newKeySet<String>()
+    private val activeProgress = ConcurrentHashMap<String, String>()
 
     @Volatile
     private var effectiveDicts: HotUpdateManager.EffectiveDictionaries =
@@ -82,7 +87,7 @@ class LocalizationPatcher(
 
     private fun currentActivePatchLabel(): String? {
         if (activeKinds.isEmpty()) return null
-        return activeKinds.sorted().joinToString("+")
+        return activeKinds.sorted().joinToString(" + ") { k -> activeProgress[k] ?: k }
     }
 
     private fun notifyStatus() {
@@ -214,16 +219,74 @@ class LocalizationPatcher(
         }
     }
 
-    private fun fetchUrlBytes(url: String): ByteArray {
+    private fun formatMb(bytes: Long): String =
+        String.format(Locale.US, "%.1f", bytes / (1024.0 * 1024.0))
+
+    private fun clientForCurrentProxy(): Pair<OkHttpClient, Boolean> {
+        val port = proxyPortProvider()
+        return if (port != null && port > 0) {
+            httpClient.newBuilder()
+                .proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", port)))
+                .build() to true
+        } else {
+            httpClient to false
+        }
+    }
+
+    private fun executeFetch(client: OkHttpClient, url: String, progressKind: String?): ByteArray {
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", BROWSER_UA)
             .build()
-        httpClient.newCall(req).execute().use { resp ->
+        client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
                 throw IllegalStateException("Upstream HTTP ${resp.code} for $url")
             }
-            return resp.body?.bytes() ?: ByteArray(0)
+            val body = resp.body ?: return ByteArray(0)
+            val totalLen = body.contentLength()
+            val out = if (totalLen in 1..(64 * 1024 * 1024)) {
+                ByteArrayOutputStream(totalLen.toInt())
+            } else {
+                ByteArrayOutputStream(64 * 1024)
+            }
+            val buf = ByteArray(32 * 1024)
+            var downloaded = 0L
+            var lastNotifyMs = 0L
+            body.byteStream().use { input ->
+                while (true) {
+                    val read = input.read(buf)
+                    if (read < 0) break
+                    out.write(buf, 0, read)
+                    downloaded += read
+                    if (progressKind != null) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastNotifyMs >= 250L) {
+                            lastNotifyMs = now
+                            activeProgress[progressKind] = if (totalLen > 0L) {
+                                "$progressKind ${formatMb(downloaded)} / ${formatMb(totalLen)} MB"
+                            } else {
+                                "$progressKind ${formatMb(downloaded)} MB"
+                            }
+                            notifyStatus()
+                        }
+                    }
+                }
+            }
+            return out.toByteArray()
+        }
+    }
+
+    private fun fetchUrlBytes(url: String, progressKind: String? = null): ByteArray {
+        val (client, usingProxy) = clientForCurrentProxy()
+        return if (usingProxy) {
+            try {
+                executeFetch(client, url, progressKind)
+            } catch (e: Exception) {
+                Log.w(TAG, "Proxied fetch failed for $url (${e.message}), retrying direct")
+                executeFetch(httpClient, url, progressKind)
+            }
+        } else {
+            executeFetch(client, url, progressKind)
         }
     }
 
@@ -363,13 +426,16 @@ class LocalizationPatcher(
         }
 
         activeKinds.add(kind)
+        activeProgress[kind] = "$kind（连接中）"
         notifyStatus()
         try {
             val t0 = System.currentTimeMillis()
             Log.i(TAG, "Downloading $kind($style) $hash")
-            val rawBytes = fetchUrlBytes(origUrl)
+            val rawBytes = fetchUrlBytes(origUrl, progressKind = kind)
             val tDownload = System.currentTimeMillis()
             Log.i(TAG, "Downloaded $kind ${rawBytes.size / 1024}KB in ${tDownload - t0}ms; patching…")
+            activeProgress[kind] = "$kind（补丁中）"
+            notifyStatus()
             val tmpFile = File(cacheDir, "$cacheName.tmp")
 
             when {
@@ -415,6 +481,7 @@ class LocalizationPatcher(
         } finally {
             inFlight.remove(cacheName)
             activeKinds.remove(kind)
+            activeProgress.remove(kind)
             notifyStatus()
         }
     }

@@ -86,6 +86,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnFps60: TextView
     private lateinit var btnScale10: TextView
     private lateinit var btnScale08: TextView
+    private lateinit var btnScale06: TextView
     private lateinit var btnProxyDirect: TextView
     private lateinit var btnProxySmart: TextView
     private lateinit var btnProxyAlways: TextView
@@ -106,7 +107,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnAppUpdateBanner: TextView
     private lateinit var tvFooterInfo: TextView
 
-    private var appVersionName: String = "1.2.3"
+    private var appVersionName: String = "1.2.4"
     private var latestDownloadUrl: String? = null
     private var isCheckingUpdate = false
     private var autoDisconnectScheduled = false
@@ -154,11 +155,19 @@ class MainActivity : AppCompatActivity() {
         prefs = LauncherPrefs(this)
         hotUpdateManager = HotUpdateManager(this)
         appVersionName = try {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.2.3"
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.2.4"
         } catch (_: Exception) {
-            "1.2.3"
+            "1.2.4"
         }
-        localizationPatcher = LocalizationPatcher(this, hotUpdateManager) { readyCount, activePatchLabel ->
+        // Initialize proxyManager FIRST so LocalizationPatcher can route one-time bundles through Mihomo when active
+        proxyManager = MihomoProxyManager(this, prefs) { status ->
+            runOnUiThread { updateProxyUi(status) }
+        }
+        localizationPatcher = LocalizationPatcher(
+            context = this,
+            hotUpdateManager = hotUpdateManager,
+            proxyPortProvider = { proxyManager.getMixedPort() }
+        ) { readyCount, activePatchLabel ->
             runOnUiThread {
                 lastReadyCount = readyCount
                 lastActivePatchLabel = activePatchLabel
@@ -167,10 +176,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
         lastReadyCount = localizationPatcher.getReadyCount()
-
-        proxyManager = MihomoProxyManager(this, prefs) { status ->
-            runOnUiThread { updateProxyUi(status) }
-        }
 
         setupMenuInteractions()
         setupDraggableFab()
@@ -241,6 +246,7 @@ class MainActivity : AppCompatActivity() {
         btnFps60 = findViewById(R.id.btnFps60)
         btnScale10 = findViewById(R.id.btnScale10)
         btnScale08 = findViewById(R.id.btnScale08)
+        btnScale06 = findViewById(R.id.btnScale06)
         btnProxyDirect = findViewById(R.id.btnProxyDirect)
         btnProxySmart = findViewById(R.id.btnProxySmart)
         btnProxyAlways = findViewById(R.id.btnProxyAlways)
@@ -512,16 +518,16 @@ class MainActivity : AppCompatActivity() {
 
         btnScale10.setOnClickListener { switchRenderScale(1.0f, "1.0x") }
         btnScale08.setOnClickListener { switchRenderScale(0.8f, "0.8x") }
+        btnScale06.setOnClickListener { switchRenderScale(0.6f, "0.6x") }
 
         btnProxyDirect.setOnClickListener {
             prefs.proxyMode = "direct"
             cancelAutoDisconnect()
             lifecycleScope.launch {
                 proxyManager.switchToDirect("手动切换直连")
-                webView?.reload()
             }
             refreshMenuUi()
-            showToast("已切换为直连模式")
+            showToast("已切换为直连模式（无需重启）")
         }
 
         btnProxySmart.setOnClickListener {
@@ -530,8 +536,18 @@ class MainActivity : AppCompatActivity() {
             if (!proxyManager.hasNodes()) {
                 showSubscriptionDialog()
             } else {
-                reloadWithProxyIfNeeded(loadHomeUrl = true, reason = "切换智能代理")
-                showToast("已切换为智能开启（进游戏自动断）")
+                lifecycleScope.launch {
+                    isProxyStarting = true
+                    updateLoadingBanner()
+                    try {
+                        proxyManager.enableLoginProxy("切换智能代理")
+                    } finally {
+                        isProxyStarting = false
+                        updateLoadingBanner()
+                    }
+                    updateProxyUi(proxyManager.getStatus())
+                }
+                showToast("已切换为智能开启（无需重启，进游戏自动断）")
             }
         }
 
@@ -543,19 +559,17 @@ class MainActivity : AppCompatActivity() {
                 showSubscriptionDialog()
             } else {
                 lifecycleScope.launch {
-                    if (!proxyManager.isProxyActive()) {
-                        isProxyStarting = true
+                    isProxyStarting = true
+                    updateLoadingBanner()
+                    try {
+                        proxyManager.enableLoginProxy("常驻代理")
+                    } finally {
+                        isProxyStarting = false
                         updateLoadingBanner()
-                        try {
-                            proxyManager.enableLoginProxy("常驻代理")
-                        } finally {
-                            isProxyStarting = false
-                            updateLoadingBanner()
-                        }
                     }
                     updateProxyUi(proxyManager.getStatus())
                 }
-                showToast("已切换为一直开启")
+                showToast("已切换为一直开启（含资源加速，无需重启）")
             }
         }
 
@@ -772,7 +786,8 @@ class MainActivity : AppCompatActivity() {
         applySegmentStyle(btnFps60, prefs.targetFps == 60)
 
         applySegmentStyle(btnScale10, prefs.renderScale >= 0.9f)
-        applySegmentStyle(btnScale08, prefs.renderScale < 0.9f)
+        applySegmentStyle(btnScale08, prefs.renderScale in 0.7f..0.89f)
+        applySegmentStyle(btnScale06, prefs.renderScale < 0.7f)
 
         btnMute.text = getString(if (prefs.isMuted) R.string.action_unmute else R.string.action_mute)
         btnMute.setTextColor(

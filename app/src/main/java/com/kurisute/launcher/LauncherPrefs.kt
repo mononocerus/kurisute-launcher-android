@@ -26,12 +26,17 @@ class LauncherPrefs(context: Context) {
         }
 
     var renderScale: Float
-        get() = when (sp.getFloat(KEY_RENDER_SCALE, 1.0f)) {
-            0.8f -> 0.8f
+        get() = when {
+            sp.getFloat(KEY_RENDER_SCALE, 1.0f) < 0.7f -> 0.6f
+            sp.getFloat(KEY_RENDER_SCALE, 1.0f) < 0.9f -> 0.8f
             else -> 1.0f
         }
         set(value) {
-            val safe = if (value < 0.9f) 0.8f else 1.0f
+            val safe = when {
+                value < 0.7f -> 0.6f
+                value < 0.9f -> 0.8f
+                else -> 1.0f
+            }
             sp.edit().putFloat(KEY_RENDER_SCALE, safe).apply()
         }
 

@@ -11,24 +11,31 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
-    <!-- Top floating non-blocking loading/patching status pill -->
+    <!-- Top floating non-blocking loading/patching status pill (wide so MB progress never clips) -->
     <TextView
         android:id="@+id/loadingBanner"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="top|center_horizontal"
-        android:layout_marginTop="10dp"
+        android:layout_marginStart="96dp"
+        android:layout_marginTop="8dp"
+        android:layout_marginEnd="60dp"
         android:background="@drawable/bg_loading_pill"
         android:clickable="false"
         android:elevation="9dp"
+        android:ellipsize="end"
         android:focusable="false"
-        android:paddingStart="14dp"
+        android:gravity="center"
+        android:maxWidth="380dp"
+        android:minWidth="160dp"
+        android:paddingStart="18dp"
         android:paddingTop="5dp"
-        android:paddingEnd="14dp"
+        android:paddingEnd="18dp"
         android:paddingBottom="5dp"
+        android:singleLine="true"
         android:text="@string/loading_page"
         android:textColor="@color/accent_blue_light"
-        android:textSize="11.5sp"
+        android:textSize="12sp"
         android:visibility="gone" />
 
     <!-- Top-left always-on real-time total app speed badge (toggled from menu, never auto-hides) -->
@@ -246,24 +253,36 @@
                         android:id="@+id/btnScale10"
                         android:layout_width="0dp"
                         android:layout_height="34dp"
-                        android:layout_marginEnd="6dp"
+                        android:layout_marginEnd="4dp"
                         android:layout_weight="1"
                         android:background="@drawable/bg_seg_selected"
                         android:gravity="center"
                         android:text="@string/scale_10"
                         android:textColor="@color/text_primary"
-                        android:textSize="12sp" />
+                        android:textSize="11.5sp" />
 
                     <TextView
                         android:id="@+id/btnScale08"
                         android:layout_width="0dp"
                         android:layout_height="34dp"
+                        android:layout_marginEnd="4dp"
                         android:layout_weight="1"
                         android:background="@drawable/bg_seg_unselected"
                         android:gravity="center"
                         android:text="@string/scale_08"
                         android:textColor="@color/text_secondary"
-                        android:textSize="12sp" />
+                        android:textSize="11.5sp" />
+
+                    <TextView
+                        android:id="@+id/btnScale06"
+                        android:layout_width="0dp"
+                        android:layout_height="34dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_seg_unselected"
+                        android:gravity="center"
+                        android:text="@string/scale_06"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="11.5sp" />
                 </LinearLayout>
 
                 <!-- Built-in Mihomo login proxy section -->
