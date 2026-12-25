@@ -42,6 +42,65 @@ jobs:
       - name: Run unit tests
         run: gradle testDebugUnitTest --stacktrace
 
+      - name: Download Mihomo Android kernels (arm64-v8a + x86_64)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import gzip, json, os, re, shutil, urllib.request
+
+          api_url = "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest"
+          req = urllib.request.Request(api_url, headers={
+              "User-Agent": "kurisute-launcher-android-ci",
+              "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
+              "Accept": "application/vnd.github+json",
+          })
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              release = json.loads(resp.read().decode("utf-8"))
+
+          tag = release.get("tag_name", "unknown")
+          assets = release.get("assets", [])
+          print(f"Mihomo latest release: {tag} ({len(assets)} assets)")
+
+          targets = [
+              (
+                  "arm64-v8a",
+                  re.compile(r"^mihomo-android-arm64-v8-v[0-9.]+\.gz$"),
+                  re.compile(r"^mihomo-android-arm64-v8-compatible-v[0-9.]+\.gz$"),
+              ),
+              (
+                  "x86_64",
+                  re.compile(r"^mihomo-android-amd64-v[0-9.]+\.gz$"),
+                  re.compile(r"^mihomo-android-amd64-compatible-v[0-9.]+\.gz$"),
+              ),
+          ]
+
+          for abi, primary_re, fallback_re in targets:
+              asset = next((a for a in assets if primary_re.match(a["name"])), None)
+              if asset is None:
+                  asset = next((a for a in assets if fallback_re.match(a["name"])), None)
+              if asset is None:
+                  names = [a["name"] for a in assets if "android" in a["name"]]
+                  raise RuntimeError(f"Could not find Mihomo asset for {abi}. Android assets: {names}")
+
+              out_dir = os.path.join("app", "src", "main", "jniLibs", abi)
+              os.makedirs(out_dir, exist_ok=True)
+              gz_path = os.path.join(os.environ.get("RUNNER_TEMP", "/tmp"), asset["name"])
+              out_path = os.path.join(out_dir, "libmihomo.so")
+
+              print(f"Downloading {asset['name']} -> {out_path}")
+              dl_req = urllib.request.Request(asset["browser_download_url"], headers={
+                  "User-Agent": "kurisute-launcher-android-ci",
+              })
+              with urllib.request.urlopen(dl_req, timeout=120) as src, open(gz_path, "wb") as dst:
+                  shutil.copyfileobj(src, dst)
+              with gzip.open(gz_path, "rb") as src, open(out_path, "wb") as dst:
+                  shutil.copyfileobj(src, dst)
+              os.chmod(out_path, 0o755)
+          PY
+          ls -lh app/src/main/jniLibs/*/libmihomo.so
+          file app/src/main/jniLibs/*/libmihomo.so
+
       - name: Build Debug & Release APKs
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}

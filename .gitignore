@@ -16,6 +16,9 @@ local.properties
 *.keystore
 signing.properties
 
+# Dynamically downloaded Mihomo native binaries (fetched in GitHub Actions)
+app/src/main/jniLibs/
+
 # OS files
 .DS_Store
 Thumbs.db

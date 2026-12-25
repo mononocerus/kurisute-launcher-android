@@ -1,0 +1,566 @@
+package com.kurisute.launcher.proxy
+
+import android.content.Context
+import androidx.webkit.ProxyConfig
+import androidx.webkit.ProxyController
+import androidx.webkit.WebViewFeature
+import com.kurisute.launcher.DiagnosticsLog
+import com.kurisute.launcher.LauncherPrefs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.URLEncoder
+import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
+
+/**
+ * Manages the built-in Mihomo (Clash.Meta) native binary (libmihomo.so in nativeLibraryDir)
+ * and AndroidX WebView ProxyController for login-only Japan proxy routing.
+ *
+ * Strictly follows reference/PROXY_PITFALLS.md:
+ * - Multi-UA polling & real node parse validation on subscription fetch
+ * - Dynamic free loopback ports (never hardcodes 7890 / 9090)
+ * - Game static asset bypass in BOTH Mihomo rules and ProxyController bypass rules
+ * - DELETE /connections on node switch to kill stale keep-alive sockets
+ * - DMM favicon delay test (never Google)
+ * - Auto-disconnect & process termination once inside game
+ * - Privacy redline: NEVER logs full subscription URLs or node credentials
+ */
+class MihomoProxyManager(
+    private val context: Context,
+    private val prefs: LauncherPrefs,
+    private val onStatusChange: (ProxyStatus) -> Unit
+) {
+
+    enum class Phase { DIRECT, LOGIN_PROXY, MANUAL_PROXY, GAME_DIRECT }
+
+    data class ProxyStatus(
+        val mode: String,
+        val phase: Phase,
+        val proxyActive: Boolean,
+        val mihomoAvailable: Boolean,
+        val mihomoRunning: Boolean,
+        val mixedPort: Int?,
+        val selectedNode: String,
+        val nodeCount: Int,
+        val japanCount: Int,
+        val lastError: String
+    )
+
+    data class FetchResult(
+        val ok: Boolean,
+        val count: Int = 0,
+        val japanCount: Int = 0,
+        val selectedNode: String = "",
+        val error: String = ""
+    )
+
+    companion object {
+        private const val TAG = "MihomoProxy"
+        private const val DMM_DELAY_URL = "https://www.dmm.co.jp/favicon.ico"
+        private const val JSON_MEDIA = "application/json; charset=utf-8"
+
+        private val SUB_UA_LIST = listOf(
+            "ClashforWindows/0.20.39" to "ClashFW",
+            "clash.meta" to "ClashMeta",
+            "mihomo/1.19.36" to "Mihomo",
+            "v2rayN/6.60" to "v2rayN",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36" to "Chrome"
+        )
+
+        private val BYPASS_RULES = listOf(
+            "d1yl2keu90rg3.cloudfront.net",
+            "games.mofushippo.com",
+            "*.mofushippo.com",
+            "localhost",
+            "127.0.0.1",
+            "<local>"
+        )
+    }
+
+    private val mihomoDir = File(context.filesDir, "mihomo")
+    private val cachedProxiesFile = File(mihomoDir, "cached_proxies.yaml")
+    private val configFile = File(mihomoDir, "config.yaml")
+    private val mihomoExe = File(context.applicationInfo.nativeLibraryDir, "libmihomo.so")
+
+    private val mainExecutor = Executor { runnable ->
+        android.os.Handler(android.os.Looper.getMainLooper()).post(runnable)
+    }
+
+    private val subClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(25, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
+    private val apiClient = OkHttpClient.Builder()
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .callTimeout(10, TimeUnit.SECONDS)
+        .build()
+
+    private val stateLock = Any()
+
+    @Volatile
+    private var rawProxies: List<Map<String, Any?>> = emptyList()
+
+    @Volatile
+    private var nodes: List<ProxyNodeSummary> = emptyList()
+
+    @Volatile
+    private var mihomoProc: Process? = null
+
+    @Volatile
+    private var mixedPort: Int? = null
+
+    @Volatile
+    private var controllerPort: Int? = null
+
+    @Volatile
+    private var phase: Phase = Phase.DIRECT
+
+    @Volatile
+    private var proxyActive: Boolean = false
+
+    @Volatile
+    private var lastError: String = ""
+
+    init {
+        loadCachedProxies()
+    }
+
+    private fun loadCachedProxies() {
+        if (!cachedProxiesFile.exists()) return
+        try {
+            val raw = cachedProxiesFile.readText(Charsets.UTF_8)
+            val list = SubscriptionParser.loadCachedProxiesYaml(raw)
+            if (list.isNotEmpty()) {
+                rawProxies = list
+                nodes = list.map { p ->
+                    val name = p["name"]?.toString().orEmpty()
+                    val portVal = (p["port"] as? Number)?.toInt() ?: p["port"]?.toString()?.toIntOrNull() ?: 0
+                    ProxyNodeSummary(
+                        name = name,
+                        type = p["type"]?.toString().orEmpty(),
+                        server = p["server"]?.toString().orEmpty(),
+                        port = portVal,
+                        isJapan = SubscriptionParser.isJapanNode(name)
+                    )
+                }
+                DiagnosticsLog.log(TAG, "Loaded cached nodes: total=${nodes.size}, jp=${nodes.count { it.isJapan }}")
+            }
+        } catch (e: Exception) {
+            DiagnosticsLog.error(TAG, "Failed to load cached proxies", e)
+        }
+    }
+
+    fun isMihomoAvailable(): Boolean = mihomoExe.exists()
+
+    fun hasNodes(): Boolean = nodes.isNotEmpty()
+
+    fun getNodes(): List<ProxyNodeSummary> = nodes
+
+    fun isProxyActive(): Boolean = proxyActive
+
+    fun getSelectedNode(): String = prefs.selectedProxyNode
+
+    fun getStatus(): ProxyStatus = ProxyStatus(
+        mode = prefs.proxyMode,
+        phase = phase,
+        proxyActive = proxyActive,
+        mihomoAvailable = isMihomoAvailable(),
+        mihomoRunning = mihomoProc?.isAlive == true,
+        mixedPort = mixedPort,
+        selectedNode = prefs.selectedProxyNode,
+        nodeCount = nodes.size,
+        japanCount = nodes.count { it.isJapan },
+        lastError = lastError
+    )
+
+    private fun emit() {
+        onStatusChange(getStatus())
+    }
+
+    private fun findFreePort(startPort: Int): Int {
+        val loopback = InetAddress.getByName("127.0.0.1")
+        for (port in startPort..65000) {
+            try {
+                ServerSocket(port, 1, loopback).use { return it.localPort }
+            } catch (_: Exception) {
+                // Port occupied, try next
+            }
+        }
+        throw IllegalStateException("找不到可用本地端口")
+    }
+
+    private suspend fun applyParsedSubscription(rawText: String, sourceUrl: String?): FetchResult {
+        val parsed = SubscriptionParser.parseSubscriptionContent(rawText)
+        mihomoDir.mkdirs()
+        val tmp = File(mihomoDir, "cached_proxies.yaml.tmp")
+        tmp.writeText(SubscriptionParser.dumpYaml(parsed.rawProxies), Charsets.UTF_8)
+        if (cachedProxiesFile.exists()) cachedProxiesFile.delete()
+        if (!tmp.renameTo(cachedProxiesFile)) {
+            tmp.copyTo(cachedProxiesFile, overwrite = true)
+            tmp.delete()
+        }
+
+        rawProxies = parsed.rawProxies
+        nodes = parsed.nodes
+
+        var selected = prefs.selectedProxyNode
+        if (selected.isEmpty() || parsed.nodes.none { it.name == selected }) {
+            selected = parsed.nodes.firstOrNull { it.isJapan }?.name ?: parsed.nodes.first().name
+        }
+        prefs.selectedProxyNode = selected
+        if (sourceUrl != null) {
+            prefs.subscriptionUrl = sourceUrl
+        }
+        lastError = ""
+
+        val jpCount = parsed.nodes.count { it.isJapan }
+        DiagnosticsLog.log(TAG, "Subscription parsed: total=${parsed.nodes.size}, jp=$jpCount, selected=$selected")
+
+        if (mihomoProc?.isAlive == true) {
+            startMihomo()
+        }
+        emit()
+        return FetchResult(
+            ok = true,
+            count = parsed.nodes.size,
+            japanCount = jpCount,
+            selectedNode = selected
+        )
+    }
+
+    suspend fun importRawSubscription(rawText: String): FetchResult = withContext(Dispatchers.IO) {
+        try {
+            applyParsedSubscription(rawText, null)
+        } catch (e: Exception) {
+            val msg = e.message ?: "节点解析失败"
+            lastError = msg
+            DiagnosticsLog.error(TAG, "Import raw subscription failed", e)
+            emit()
+            FetchResult(ok = false, error = msg)
+        }
+    }
+
+    suspend fun fetchSubscription(url: String): FetchResult = withContext(Dispatchers.IO) {
+        val targetUrl = url.trim()
+        if (!targetUrl.startsWith("http://", ignoreCase = true) &&
+            !targetUrl.startsWith("https://", ignoreCase = true)
+        ) {
+            return@withContext FetchResult(ok = false, error = "请输入有效的 http:// 或 https:// 订阅链接")
+        }
+
+        // Privacy redline: never log full subscription URL
+        DiagnosticsLog.log(TAG, "Fetching subscription with multi-UA polling…")
+        var lastErr = ""
+
+        for ((ua, label) in SUB_UA_LIST) {
+            try {
+                val req = Request.Builder()
+                    .url(targetUrl)
+                    .header("User-Agent", ua)
+                    .header("Accept", "*/*")
+                    .build()
+                subClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        lastErr = "$label: HTTP ${resp.code}"
+                        return@use
+                    }
+                    val body = resp.body?.string().orEmpty()
+                    if (body.isBlank()) {
+                        lastErr = "$label: 空响应"
+                        return@use
+                    }
+                    try {
+                        val res = applyParsedSubscription(body, targetUrl)
+                        DiagnosticsLog.log(TAG, "Subscription fetched via $label")
+                        return@withContext res
+                    } catch (parseErr: Exception) {
+                        // HTTP 200 HTML WAF block page -> keep polling next UA
+                        lastErr = "$label: ${parseErr.message}"
+                    }
+                }
+            } catch (e: Exception) {
+                lastErr = "$label: ${e.message}"
+            }
+        }
+
+        val finalMsg = "订阅拉取失败（$lastErr）。可尝试直接粘贴 Clash YAML / 节点链接导入。"
+        lastError = finalMsg
+        DiagnosticsLog.log(TAG, "Subscription fetch failed: $lastErr")
+        emit()
+        FetchResult(ok = false, error = finalMsg)
+    }
+
+    private fun apiRequest(port: Int, method: String, path: String, jsonBody: String? = null): String {
+        val builder = Request.Builder().url("http://127.0.0.1:$port$path")
+        when (method) {
+            "GET" -> builder.get()
+            "DELETE" -> builder.delete()
+            "PUT" -> builder.put((jsonBody ?: "{}").toRequestBody(JSON_MEDIA.toMediaType()))
+        }
+        apiClient.newCall(builder.build()).execute().use { resp ->
+            val text = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("Mihomo API HTTP ${resp.code}: $text")
+            }
+            return text
+        }
+    }
+
+    suspend fun startMihomo(): Int = withContext(Dispatchers.IO) {
+        if (!mihomoExe.exists()) {
+            throw IllegalStateException("未找到内置代理内核 libmihomo.so")
+        }
+        val currentProxies = rawProxies
+        if (currentProxies.isEmpty()) {
+            throw IllegalStateException("尚未配置订阅节点")
+        }
+
+        stopMihomo()
+        mihomoDir.mkdirs()
+
+        val localMixed = findFreePort(17890)
+        val localCtrl = findFreePort(19090)
+
+        val names = currentProxies.mapNotNull { it["name"]?.toString() }
+        val initialNode = prefs.selectedProxyNode.takeIf { it in names } ?: names.first()
+
+        val cfg = linkedMapOf<String, Any?>(
+            "mixed-port" to localMixed,
+            "allow-lan" to false,
+            "bind-address" to "127.0.0.1",
+            "mode" to "rule",
+            "log-level" to "warning",
+            "external-controller" to "127.0.0.1:$localCtrl",
+            "unified-delay" to true,
+            "tcp-concurrent" to true,
+            "proxies" to currentProxies,
+            "proxy-groups" to listOf(
+                linkedMapOf(
+                    "name" to "DMM",
+                    "type" to "select",
+                    "proxies" to names
+                )
+            ),
+            "rules" to listOf(
+                "DOMAIN,d1yl2keu90rg3.cloudfront.net,DIRECT",
+                "DOMAIN-SUFFIX,mofushippo.com,DIRECT",
+                "MATCH,DMM"
+            )
+        )
+        configFile.writeText(SubscriptionParser.dumpYaml(cfg), Charsets.UTF_8)
+
+        DiagnosticsLog.log(TAG, "Starting Mihomo mixed=$localMixed ctrl=$localCtrl node=$initialNode")
+        val pb = ProcessBuilder(
+            mihomoExe.absolutePath,
+            "-d", mihomoDir.absolutePath,
+            "-f", configFile.absolutePath
+        ).redirectErrorStream(true)
+
+        val proc = pb.start()
+        synchronized(stateLock) {
+            mihomoProc = proc
+            mixedPort = localMixed
+            controllerPort = localCtrl
+        }
+
+        // Drain combined stdout/stderr on a daemon thread so the subprocess never blocks on a full pipe
+        Thread({
+            try {
+                proc.inputStream.bufferedReader(Charsets.UTF_8).useLines { seq ->
+                    for (line in seq) {
+                        val s = line.trim()
+                        if (s.isNotEmpty() && (s.contains("err", true) || s.contains("fatal", true) || s.contains("warn", true))) {
+                            DiagnosticsLog.log("mihomo", s.take(180))
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }, "mihomo-log-drain").apply {
+            isDaemon = true
+            start()
+        }
+
+        // Poll /version up to 6 seconds instead of blind sleep
+        val deadline = System.currentTimeMillis() + 6000L
+        var ready = false
+        while (System.currentTimeMillis() < deadline) {
+            if (!proc.isAlive) break
+            try {
+                apiRequest(localCtrl, "GET", "/version")
+                ready = true
+                break
+            } catch (_: Exception) {
+                delay(200L)
+            }
+        }
+
+        if (!ready) {
+            stopMihomo()
+            throw IllegalStateException("内置代理内核启动超时，请检查节点配置")
+        }
+
+        selectNode(initialNode)
+        lastError = ""
+        emit()
+        localMixed
+    }
+
+    suspend fun stopMihomo() = withContext(Dispatchers.IO) {
+        val proc: Process?
+        synchronized(stateLock) {
+            proc = mihomoProc
+            mihomoProc = null
+            mixedPort = null
+            controllerPort = null
+        }
+        if (proc != null) {
+            try {
+                proc.destroyForcibly()
+            } catch (_: Exception) {
+            }
+            DiagnosticsLog.log(TAG, "Mihomo process stopped")
+        }
+        emit()
+    }
+
+    suspend fun selectNode(nodeName: String) = withContext(Dispatchers.IO) {
+        prefs.selectedProxyNode = nodeName
+        val ctrl = controllerPort
+        if (mihomoProc?.isAlive == true && ctrl != null) {
+            try {
+                val payload = JSONObject().put("name", nodeName).toString()
+                apiRequest(ctrl, "PUT", "/proxies/DMM", payload)
+                // Flush stale keep-alive sockets so DMM immediately switches to the new node
+                try {
+                    apiRequest(ctrl, "DELETE", "/connections")
+                } catch (_: Exception) {
+                }
+                DiagnosticsLog.log(TAG, "Switched node -> $nodeName (connections flushed)")
+            } catch (e: Exception) {
+                DiagnosticsLog.error(TAG, "Failed to switch node $nodeName", e)
+                throw e
+            }
+        }
+        emit()
+    }
+
+    suspend fun testNodeDelay(nodeName: String): Int = withContext(Dispatchers.IO) {
+        if (mihomoProc?.isAlive != true || controllerPort == null) {
+            startMihomo()
+        }
+        val ctrl = controllerPort ?: return@withContext -1
+        return@withContext try {
+            val encodedNode = URLEncoder.encode(nodeName, Charsets.UTF_8.name()).replace("+", "%20")
+            val encodedUrl = URLEncoder.encode(DMM_DELAY_URL, Charsets.UTF_8.name())
+            val res = apiRequest(ctrl, "GET", "/proxies/$encodedNode/delay?timeout=5000&url=$encodedUrl")
+            val delayMs = JSONObject(res).optInt("delay", -1)
+            DiagnosticsLog.log(TAG, "Delay test $nodeName -> ${delayMs}ms")
+            delayMs
+        } catch (e: Exception) {
+            DiagnosticsLog.log(TAG, "Delay test failed for $nodeName: ${e.message}")
+            -1
+        }
+    }
+
+    suspend fun enableLoginProxy(reason: String = "登录阶段", isManual: Boolean = false) = withContext(Dispatchers.IO) {
+        lastError = ""
+        if (prefs.proxyMode != "mihomo") {
+            switchToDirect("当前为直连模式")
+            return@withContext
+        }
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+            lastError = "当前系统 WebView 不支持 ProxyController"
+            switchToDirect(lastError)
+            return@withContext
+        }
+        if (!hasNodes()) {
+            lastError = "尚未配置订阅节点，暂用直连"
+            switchToDirect(lastError)
+            return@withContext
+        }
+
+        try {
+            val port = if (mihomoProc?.isAlive == true && mixedPort != null) {
+                mixedPort!!
+            } else {
+                startMihomo()
+            }
+            val configBuilder = ProxyConfig.Builder()
+                .addProxyRule("http://127.0.0.1:$port")
+            for (rule in BYPASS_RULES) {
+                configBuilder.addBypassRule(rule)
+            }
+            val proxyConfig = configBuilder.build()
+            withContext(Dispatchers.Main) {
+                ProxyController.getInstance().setProxyOverride(proxyConfig, mainExecutor) {
+                    DiagnosticsLog.log(TAG, "ProxyController applied ($reason) -> 127.0.0.1:$port")
+                }
+            }
+            proxyActive = true
+            phase = if (isManual) Phase.MANUAL_PROXY else Phase.LOGIN_PROXY
+            emit()
+        } catch (e: Exception) {
+            lastError = e.message ?: "启动代理失败"
+            DiagnosticsLog.error(TAG, "enableLoginProxy failed", e)
+            switchToDirect("代理启动失败，回退直连")
+        }
+    }
+
+    suspend fun switchToDirect(reason: String = "已进入游戏") = withContext(Dispatchers.IO) {
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+            withContext(Dispatchers.Main) {
+                try {
+                    ProxyController.getInstance().clearProxyOverride(mainExecutor) {}
+                } catch (_: Exception) {
+                }
+            }
+        }
+        proxyActive = false
+        phase = if (reason.contains("游戏")) Phase.GAME_DIRECT else Phase.DIRECT
+        stopMihomo()
+        DiagnosticsLog.log(TAG, "Switched to DIRECT ($reason)")
+        emit()
+    }
+
+    suspend fun onGameEntered() {
+        if (proxyActive && phase != Phase.MANUAL_PROXY) {
+            switchToDirect("已进入游戏，自动切直连")
+        }
+    }
+
+    suspend fun onDmmAuthDetected() {
+        if (prefs.proxyMode == "mihomo" && !proxyActive && hasNodes()) {
+            enableLoginProxy("检测到 DMM 登录/鉴权")
+        }
+    }
+
+    fun dispose() {
+        val proc: Process?
+        synchronized(stateLock) {
+            proc = mihomoProc
+            mihomoProc = null
+            mixedPort = null
+            controllerPort = null
+        }
+        try {
+            proc?.destroyForcibly()
+        } catch (_: Exception) {
+        }
+        proxyActive = false
+        phase = Phase.DIRECT
+    }
+}

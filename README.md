@@ -16,14 +16,20 @@
   - **免重装双层热更新**：启动时静默及菜单手动「检查词典 / 版本更新」，优先通过 `cdn.jsdelivr.net`（回退 `raw.githubusercontent.com`）拉取最新 `zh-missing-dict.json` 与 `zh-overrides.json`，按 SHA-256 指纹自动刷新 `ETag`/`Last-Modified` 穿透 `UnityCache` 并清理过期缓存；同时通过 GitHub Releases `/latest` 重定向检测新版本 APK（零 API 限流）。
   - 无论中文还是日文模式都通过拦截器返回专属 `ETag` 与 `Last-Modified`，确保 Unity `UnityCache` 在切换语言后立刻生效。
 - **极简悬浮侧滑菜单**：可拖动、自动贴边半透明化的悬浮按钮（`≡`），支持语言切换、帧率、渲染倍率、刷新、回主页、静音开关。
-- **稳定性增强**：开启 `largeHeap` + 硬件加速 + 防休眠 + WebView 渲染进程崩溃自动恢复。
+- **内置 Mihomo 登录代理（可选，默认直连）**：
+  - 支持用户粘贴自己的机场订阅链接（多 UA 轮询防 WAF）、Clash YAML 或节点 URI（支持 `anytls`、`vless reality`、`hysteria2`/`hy2`、`trojan`、`vmess`、`ss`）；
+  - 通过 AndroidX `ProxyController` 仅代理 WebView 登录鉴权流量（**无需系统 VPN 权限**），游戏静态资源全程走直连；
+  - 进入游戏本体后**自动断开代理并彻底结束 `mihomo` 子进程**（0 后台残留、0 额外流量）；
+  - 切换节点自动清空 Keep-Alive 长连接（`DELETE /connections`），测速统一测 `www.dmm.co.jp/favicon.ico`；
+  - 同时打包 **`arm64-v8a`**（手机）与 **`x86_64`**（雷电模拟器 9 等电脑模拟器）内核，由 GitHub Actions 自动从 `MetaCubeX/mihomo` 最新 Release 拉取并封装，不提交二进制进 Git。
+- **稳定性增强**：开启 `largeHeap` + 硬件加速 + 防休眠 + WebView 渲染进程崩溃自动恢复 + 一键复制诊断日志。
 
-> 本 MVP 版本**不包含**：英文模式、繁体转换、OCR 屏译、内置 Mihomo 代理核心。
+> 本 MVP 版本**不包含**：英文模式、繁体转换、OCR 屏译、公共内置节点。
 
 ## 使用说明
 
-1. 安装 `.apk`（Android 8.0+，建议运存 **6 GB+**）。
-2. **登录 DMM 时**请先开启手机现有 VPN/代理软件，进入游戏加载完成后可自行关闭代理。
+1. 安装 `.apk`（Android 8.0+，建议运存 **6 GB+**；也支持 **雷电模拟器 9** 等 x86_64 安卓模拟器，建议分配 4 GB+ 内存并保持系统 WebView 较新）。
+2. 登录 DMM：默认 **直连模式**（继续使用手机现有代理），或切到 **内置代理** 填入自己的订阅链接/节点（进游戏后自动断开切直连）。WebView 内优先使用 DMM 邮箱密码登录。
 3. 首次进入中文模式时，应用会在本地缓存补丁后的资源包（位于私有目录 `files/patched-bundles/`），二次启动直接秒读；游戏更新导致 hash 变化时会自动清理旧缓存并重新补丁。
 
 ## GitHub Actions 自动编译打包

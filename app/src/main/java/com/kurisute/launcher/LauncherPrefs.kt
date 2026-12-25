@@ -43,6 +43,18 @@ class LauncherPrefs(context: Context) {
         get() = sp.getBoolean(KEY_BORDERLESS_ENABLED, true)
         set(value) = sp.edit().putBoolean(KEY_BORDERLESS_ENABLED, value).apply()
 
+    var proxyMode: String
+        get() = if (sp.getString(KEY_PROXY_MODE, "direct") == "mihomo") "mihomo" else "direct"
+        set(value) = sp.edit().putString(KEY_PROXY_MODE, if (value == "mihomo") "mihomo" else "direct").apply()
+
+    var subscriptionUrl: String
+        get() = sp.getString(KEY_SUB_URL, "").orEmpty()
+        set(value) = sp.edit().putString(KEY_SUB_URL, value.trim()).apply()
+
+    var selectedProxyNode: String
+        get() = sp.getString(KEY_SELECTED_NODE, "").orEmpty()
+        set(value) = sp.edit().putString(KEY_SELECTED_NODE, value).apply()
+
     var fabYRatio: Float
         get() = sp.getFloat(KEY_FAB_Y_RATIO, 0.45f).coerceIn(0.08f, 0.92f)
         set(value) = sp.edit().putFloat(KEY_FAB_Y_RATIO, value.coerceIn(0.08f, 0.92f)).apply()
@@ -57,6 +69,9 @@ class LauncherPrefs(context: Context) {
         private const val KEY_RENDER_SCALE = "render_scale"
         private const val KEY_IS_MUTED = "is_muted"
         private const val KEY_BORDERLESS_ENABLED = "borderless_enabled"
+        private const val KEY_PROXY_MODE = "proxy_mode"
+        private const val KEY_SUB_URL = "subscription_url"
+        private const val KEY_SELECTED_NODE = "selected_proxy_node"
         private const val KEY_FAB_Y_RATIO = "fab_y_ratio"
         private const val KEY_FAB_ON_RIGHT = "fab_on_right"
     }
