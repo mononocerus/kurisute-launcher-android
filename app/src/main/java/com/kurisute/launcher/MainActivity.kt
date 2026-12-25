@@ -193,11 +193,6 @@ class MainActivity : AppCompatActivity() {
                 displayZoomControls = false
             }
 
-            CookieManager.getInstance().apply {
-                setAcceptCookie(true)
-                setAcceptThirdPartyCookies(this@apply, true)
-            }
-
             webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(
                     view: WebView?,
@@ -260,6 +255,11 @@ class MainActivity : AppCompatActivity() {
                     return super.onConsoleMessage(consoleMessage)
                 }
             }
+        }
+
+        CookieManager.getInstance().apply {
+            setAcceptCookie(true)
+            setAcceptThirdPartyCookies(wv, true)
         }
 
         webView = wv
