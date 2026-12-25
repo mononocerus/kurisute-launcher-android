@@ -16,11 +16,13 @@ object GameScriptBuilder {
     fun buildCombinedInjectSource(
         fgFps: Int,
         renderScale: Float,
-        muted: Boolean
+        muted: Boolean,
+        borderlessEnabled: Boolean = true
     ): String {
         val safeFps = if (fgFps == 60) 60 else 30
         val scaleStr = String.format(Locale.US, "%.2f", if (renderScale < 0.9f) 0.8f else 1.0f)
         val mutedJs = if (muted) "true" else "false"
+        val borderlessJs = if (borderlessEnabled) "true" else "false"
 
         return """
 (function () {
@@ -235,6 +237,7 @@ object GameScriptBuilder {
 
   // === D. Borderless DMM shell + 16:9 game iframe fit ===
   try {
+    if (!$borderlessJs) return;
     var h = location.hostname || '';
     if (h === 'play.games.dmm.co.jp' && location.pathname.indexOf('/game/charsapple_x_879635') === 0) {
       if (!window.__crystalBorderlessInstalled) {

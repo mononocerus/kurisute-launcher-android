@@ -1,9 +1,9 @@
 package com.kurisute.launcher.patcher
 
 import android.content.Context
-import android.util.Log
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import com.kurisute.launcher.DiagnosticsLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -30,7 +30,7 @@ import java.util.concurrent.TimeUnit
 class LocalizationPatcher(
     private val context: Context,
     private val hotUpdateManager: HotUpdateManager,
-    private val onStatusChanged: (readyCount: Int, isPatching: Boolean) -> Unit
+    private val onStatusChanged: (readyCount: Int, activePatchLabel: String?) -> Unit
 ) {
 
     companion object {
@@ -52,24 +52,25 @@ class LocalizationPatcher(
     private val manifestCacheFile: File = File(cacheDir, "manifest-hashes.json")
 
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
-        .callTimeout(60, TimeUnit.SECONDS)
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .callTimeout(180, TimeUnit.SECONDS)
         .build()
 
     private val hashLock = Any()
     private val hashes = HashMap<String, String>()
     private val hashToKind = ConcurrentHashMap<String, String>()
     private val inFlight = ConcurrentHashMap<String, CompletableFuture<File>>()
+    private val activeKinds = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
     private var effectiveDicts: HotUpdateManager.EffectiveDictionaries =
         hotUpdateManager.loadEffectiveDictionaries()
 
     init {
-        Log.i(
+        DiagnosticsLog.log(
             TAG,
-            "Loaded dictionaries fp=${effectiveDicts.fingerprint} " +
+            "Init dicts fp=${effectiveDicts.fingerprint} " +
                 "(missing=${effectiveDicts.missingDict.size}, overrides=${effectiveDicts.overrides.size})"
         )
         loadCachedHashes()
@@ -79,14 +80,23 @@ class LocalizationPatcher(
 
     private fun currentActiveHashes(): Set<String> = synchronized(hashLock) { hashes.values.toSet() }
 
+    private fun currentActivePatchLabel(): String? {
+        if (activeKinds.isEmpty()) return null
+        return activeKinds.sorted().joinToString("+")
+    }
+
+    private fun notifyStatus() {
+        onStatusChanged(getReadyCount(), currentActivePatchLabel())
+    }
+
     fun getDictEntryCount(): Int = effectiveDicts.missingDict.size
 
     fun reloadDictionaries(): Int {
         effectiveDicts = hotUpdateManager.loadEffectiveDictionaries()
         cleanupStaleBundles(currentActiveHashes())
-        Log.i(
+        DiagnosticsLog.log(
             TAG,
-            "Reloaded dictionaries fp=${effectiveDicts.fingerprint} " +
+            "Reloaded dicts fp=${effectiveDicts.fingerprint} " +
                 "(missing=${effectiveDicts.missingDict.size}, overrides=${effectiveDicts.overrides.size})"
         )
         return effectiveDicts.missingDict.size
@@ -105,14 +115,13 @@ class LocalizationPatcher(
                 updateHashes(map)
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to read cached manifest hashes: ${e.message}")
+            DiagnosticsLog.error(TAG, "Failed to read cached manifest hashes", e)
         }
     }
 
     private fun updateHashes(found: Map<String, String>) {
         var changed = false
         val validHashes = HashSet<String>()
-        val readyCount: Int
         synchronized(hashLock) {
             for ((kind, hash) in found) {
                 if (kind in BundlePatchers.TARGET_BUNDLES && hash.length == 32) {
@@ -127,7 +136,6 @@ class LocalizationPatcher(
                 hashToKind[hash] = kind
                 validHashes.add(hash)
             }
-            readyCount = hashes.size
             if (changed) {
                 try {
                     val json = JSONObject()
@@ -136,15 +144,15 @@ class LocalizationPatcher(
                     tmp.writeText(json.toString(), Charsets.UTF_8)
                     tmp.renameTo(manifestCacheFile)
                 } catch (e: Exception) {
-                    Log.w(TAG, "Failed to save manifest hashes: ${e.message}")
+                    DiagnosticsLog.error(TAG, "Failed to save manifest hashes", e)
                 }
             }
         }
         if (changed) {
             cleanupStaleBundles(validHashes)
-            Log.i(TAG, "Manifest hashes updated: $found")
+            DiagnosticsLog.log(TAG, "Manifest hashes updated: $found")
         }
-        onStatusChanged(readyCount, inFlight.isNotEmpty())
+        notifyStatus()
     }
 
     private fun cleanupStaleBundles(activeHashes: Set<String>) {
@@ -183,8 +191,9 @@ class LocalizationPatcher(
             if (found.isNotEmpty()) {
                 updateHashes(found)
             }
+            DiagnosticsLog.log(TAG, "Manifest refreshed ver=$version found=${found.keys}")
         } catch (e: Exception) {
-            Log.w(TAG, "Manifest refresh skipped: ${e.message}")
+            DiagnosticsLog.error(TAG, "Manifest refresh skipped", e)
         }
     }
 
@@ -251,6 +260,7 @@ class LocalizationPatcher(
                 if (found.isNotEmpty()) {
                     updateHashes(found)
                 }
+                DiagnosticsLog.log(TAG, "Intercepted manifest $filePart (${manBytes.size}B) found=${found.keys}")
                 val headers = buildCorsHeaders(reqOrigin)
                 headers["Content-Type"] = "application/octet-stream"
                 headers["Content-Length"] = manBytes.size.toString()
@@ -263,8 +273,8 @@ class LocalizationPatcher(
                     headers,
                     ByteArrayInputStream(manBytes)
                 )
-            } catch (e: Exception) {
-                Log.w(TAG, "Manifest intercept fallback: ${e.message}")
+            } catch (t: Throwable) {
+                DiagnosticsLog.error(TAG, "Manifest intercept fallback: $filePart", t)
                 null
             }
         }
@@ -295,16 +305,17 @@ class LocalizationPatcher(
             headers["Last-Modified"] = formatHttpDate(lastModMs)
             headers["Cache-Control"] = "no-cache"
 
+            DiagnosticsLog.log(TAG, "Serve $method $kind($style) -> ${file.length() / 1024}KB")
             val stream = if (method == "HEAD") {
                 ByteArrayInputStream(ByteArray(0))
             } else {
                 FileInputStream(file)
             }
             WebResourceResponse("application/octet-stream", null, 200, "OK", headers, stream)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to serve $kind ($style) $hash: ${e.message}", e)
+        } catch (t: Throwable) {
+            DiagnosticsLog.error(TAG, "Failed to serve $kind($style) $hash", t)
             val headers = buildCorsHeaders(reqOrigin)
-            val msg = (e.message ?: "Patch error").toByteArray(Charsets.UTF_8)
+            val msg = (t.message ?: t.javaClass.simpleName).toByteArray(Charsets.UTF_8)
             WebResourceResponse("text/plain", "UTF-8", 502, "Bad Gateway", headers, ByteArrayInputStream(msg))
         }
     }
@@ -334,10 +345,14 @@ class LocalizationPatcher(
             return existing.get()
         }
 
-        onStatusChanged(getReadyCount(), true)
+        activeKinds.add(kind)
+        notifyStatus()
         try {
             val t0 = System.currentTimeMillis()
+            DiagnosticsLog.log(TAG, "Downloading $kind($style) $hash")
             val rawBytes = fetchUrlBytes(origUrl)
+            val tDownload = System.currentTimeMillis()
+            DiagnosticsLog.log(TAG, "Downloaded $kind ${rawBytes.size / 1024}KB in ${tDownload - t0}ms; patching…")
             val tmpFile = File(cacheDir, "$cacheName.tmp")
 
             when {
@@ -372,15 +387,18 @@ class LocalizationPatcher(
             }
 
             val dt = System.currentTimeMillis() - t0
-            Log.i(TAG, "Built $cacheName in ${dt}ms (${cacheFile.length() / 1024} KB)")
+            DiagnosticsLog.log(TAG, "Patched $cacheName in ${dt}ms -> ${cacheFile.length() / 1024}KB")
             created.complete(cacheFile)
             return cacheFile
-        } catch (e: Exception) {
-            created.completeExceptionally(e)
-            throw e
+        } catch (t: Throwable) {
+            // Catch Throwable (including OutOfMemoryError) so waiting threads NEVER deadlock
+            DiagnosticsLog.error(TAG, "Build failed for $cacheName", t)
+            created.completeExceptionally(t)
+            throw t
         } finally {
             inFlight.remove(cacheName)
-            onStatusChanged(getReadyCount(), inFlight.isNotEmpty())
+            activeKinds.remove(kind)
+            notifyStatus()
         }
     }
 }

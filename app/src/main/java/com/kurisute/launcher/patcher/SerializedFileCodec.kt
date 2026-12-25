@@ -1,7 +1,5 @@
 package com.kurisute.launcher.patcher
 
-import java.io.ByteArrayOutputStream
-
 data class SerializedObject(
     val pathID: Long,
     val entryMetaOffset: Int,
@@ -131,7 +129,6 @@ object SerializedFileCodec {
         val dataOff = sf.actualDataOffset.toInt()
         val headerAndMeta = origBuf.copyOfRange(0, dataOff)
 
-        var totalPayload = 0
         var estPos = 0
         for (obj in sf.objects) {
             val pad = (8 - (estPos and 7)) and 7
@@ -139,22 +136,15 @@ object SerializedFileCodec {
             val rep = replacements[obj.pathID]
             estPos += rep?.size ?: obj.size
         }
-        totalPayload = estPos
-
-        val out = ByteArrayOutputStream(dataOff + totalPayload)
-        // Reserve headerAndMeta space; we overwrite it after patching offsets
-        val headerPlaceholder = ByteArray(dataOff)
-        out.write(headerPlaceholder)
+        val totalSize = dataOff + estPos
+        // Allocate a single exact-sized output array (avoids ByteArrayOutputStream + toByteArray 2x peak RAM)
+        val result = ByteArray(totalSize)
 
         var relPos = 0
-        val zeroPad = ByteArray(8)
         for (obj in sf.objects) {
             // Unity requires 8-byte alignment between serialized object payloads
             val pad = (8 - (relPos and 7)) and 7
-            if (pad > 0) {
-                out.write(zeroPad, 0, pad)
-                relPos += pad
-            }
+            relPos += pad
             val newStart = relPos.toLong()
             val rep = replacements[obj.pathID]
             val newSize = rep?.size ?: obj.size
@@ -171,21 +161,19 @@ object SerializedFileCodec {
             else BinaryIO.putU32BE(headerAndMeta, obj.byteSizeOffset, newSize.toLong())
 
             if (rep != null) {
-                out.write(rep)
+                System.arraycopy(rep, 0, result, dataOff + relPos, newSize)
             } else {
-                out.write(origBuf, obj.offset, obj.size)
+                System.arraycopy(origBuf, obj.offset, result, dataOff + relPos, newSize)
             }
             relPos += newSize
         }
 
-        val totalSize = dataOff.toLong() + relPos.toLong()
         if (sf.version >= 22L) {
-            BinaryIO.putI64BE(headerAndMeta, 24, totalSize)
+            BinaryIO.putI64BE(headerAndMeta, 24, totalSize.toLong())
         } else {
-            BinaryIO.putU32BE(headerAndMeta, 4, totalSize)
+            BinaryIO.putU32BE(headerAndMeta, 4, totalSize.toLong())
         }
 
-        val result = out.toByteArray()
         System.arraycopy(headerAndMeta, 0, result, 0, dataOff)
         return result
     }

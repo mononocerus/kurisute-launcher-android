@@ -119,11 +119,17 @@ object UnityFsCodec {
             q += 4
             val name = BinaryIO.readCString(info, q)
             q = name.second
+            val nodeBytes = if (nodeCount == 1 && offset == 0 && size == data.size) {
+                // Single full-span node: reuse decompressed buffer directly to avoid duplicating ~30 MB font bundles
+                data
+            } else {
+                data.copyOfRange(offset, offset + size)
+            }
             nodes.add(
                 UnityFsNode(
                     name = name.first,
                     flags = nflags,
-                    bytes = data.copyOfRange(offset, offset + size)
+                    bytes = nodeBytes
                 )
             )
         }

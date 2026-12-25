@@ -27,6 +27,7 @@
     <string name="status_init">等待资源清单…</string>
     <string name="status_zh_ready">汉化已就绪 (%1$d/3)</string>
     <string name="status_zh_patching">正在应用汉化补丁…</string>
+    <string name="status_zh_patching_kind">正在补丁 %1$s…</string>
     <string name="status_jp_mode">当前：日文原版</string>
     <string name="status_with_fps">%1$s · %2$d FPS</string>
 
@@ -40,6 +41,10 @@
 
     <string name="action_check_update">检查词典 / 版本更新</string>
     <string name="action_checking_update">正在检查更新…</string>
+    <string name="action_borderless_on">去白边:开</string>
+    <string name="action_borderless_off">去白边:关</string>
+    <string name="action_copy_diag">复制诊断日志</string>
+    <string name="toast_diag_copied">诊断日志已复制到剪贴板，直接粘贴发我即可</string>
     <string name="banner_new_version">发现新版本 %1$s · 点击下载</string>
     <string name="toast_dict_updated_reloading">已热更新词典（共 %1$d 条），正在重载…</string>
     <string name="toast_dict_updated_startup">已热更新最新汉化词典（共 %1$d 条）</string>

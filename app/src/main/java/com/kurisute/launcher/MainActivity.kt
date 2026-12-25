@@ -1,9 +1,14 @@
 package com.kurisute.launcher
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
+import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -17,7 +22,9 @@ import android.view.WindowManager
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -77,10 +84,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnHome: TextView
     private lateinit var btnMute: TextView
     private lateinit var btnCheckUpdate: TextView
+    private lateinit var btnBorderlessToggle: TextView
+    private lateinit var btnCopyDiag: TextView
     private lateinit var btnAppUpdateBanner: TextView
     private lateinit var tvFooterInfo: TextView
 
-    private var appVersionName: String = "1.1.0"
+    private var appVersionName: String = "1.1.1"
     private var latestDownloadUrl: String? = null
     private var isCheckingUpdate = false
 
@@ -95,24 +104,30 @@ class MainActivity : AppCompatActivity() {
     private var lastBackPressMs = 0L
     private var lastLiveFps: Int? = null
     private var lastReadyCount = 0
-    private var lastIsPatching = false
+    private var lastActivePatchLabel: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WebView.setWebContentsDebuggingEnabled(true)
         enableImmersiveFullscreen()
         setContentView(R.layout.activity_main)
 
         prefs = LauncherPrefs(this)
         hotUpdateManager = HotUpdateManager(this)
         appVersionName = try {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.1.0"
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.1.1"
         } catch (_: Exception) {
-            "1.1.0"
+            "1.1.1"
         }
-        localizationPatcher = LocalizationPatcher(this, hotUpdateManager) { readyCount, isPatching ->
+        DiagnosticsLog.log(
+            "App",
+            "Start v$appVersionName sdk=${Build.VERSION.SDK_INT} model=${Build.MANUFACTURER} ${Build.MODEL} " +
+                "zh=${prefs.isChinese} fps=${prefs.targetFps} scale=${prefs.renderScale} borderless=${prefs.borderlessEnabled}"
+        )
+        localizationPatcher = LocalizationPatcher(this, hotUpdateManager) { readyCount, activePatchLabel ->
             runOnUiThread {
                 lastReadyCount = readyCount
-                lastIsPatching = isPatching
+                lastActivePatchLabel = activePatchLabel
                 updateStatusText()
             }
         }
@@ -178,6 +193,8 @@ class MainActivity : AppCompatActivity() {
         btnHome = findViewById(R.id.btnHome)
         btnMute = findViewById(R.id.btnMute)
         btnCheckUpdate = findViewById(R.id.btnCheckUpdate)
+        btnBorderlessToggle = findViewById(R.id.btnBorderlessToggle)
+        btnCopyDiag = findViewById(R.id.btnCopyDiag)
         btnAppUpdateBanner = findViewById(R.id.btnAppUpdateBanner)
         tvFooterInfo = findViewById(R.id.tvFooterInfo)
     }
@@ -225,24 +242,74 @@ class MainActivity : AppCompatActivity() {
                     return localizationPatcher.interceptRequest(request, prefs.isChinese)
                 }
 
+                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                    super.onPageStarted(view, url, favicon)
+                    DiagnosticsLog.log("Web", "onPageStarted $url")
+                }
+
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
+                    DiagnosticsLog.log("Web", "onPageFinished $url")
                     CookieManager.getInstance().flush()
                     if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                         // Fallback for older System WebViews lacking DOCUMENT_START_SCRIPT
                         val script = GameScriptBuilder.buildCombinedInjectSource(
                             fgFps = prefs.targetFps,
                             renderScale = prefs.renderScale,
-                            muted = prefs.isMuted
+                            muted = prefs.isMuted,
+                            borderlessEnabled = prefs.borderlessEnabled
                         )
                         view?.evaluateJavascript(script, null)
                     }
+                }
+
+                override fun onReceivedError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    error: WebResourceError?
+                ) {
+                    super.onReceivedError(view, request, error)
+                    DiagnosticsLog.error(
+                        "WebErr",
+                        "main=${request?.isForMainFrame} code=${error?.errorCode} desc=${error?.description} url=${request?.url}"
+                    )
+                }
+
+                override fun onReceivedHttpError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    errorResponse: WebResourceResponse?
+                ) {
+                    super.onReceivedHttpError(view, request, errorResponse)
+                    val code = errorResponse?.statusCode ?: 0
+                    if (code >= 400) {
+                        DiagnosticsLog.error(
+                            "HttpErr",
+                            "status=$code main=${request?.isForMainFrame} url=${request?.url}"
+                        )
+                    }
+                }
+
+                override fun onReceivedSslError(
+                    view: WebView?,
+                    handler: SslErrorHandler?,
+                    error: SslError?
+                ) {
+                    DiagnosticsLog.error(
+                        "SslErr",
+                        "primary=${error?.primaryError} url=${error?.url}"
+                    )
+                    handler?.cancel()
                 }
 
                 override fun onRenderProcessGone(
                     view: WebView?,
                     detail: RenderProcessGoneDetail?
                 ): Boolean {
+                    DiagnosticsLog.error(
+                        "RenderGone",
+                        "didCrash=${detail?.didCrash()} priority=${detail?.rendererPriorityAtExit()}"
+                    )
                     val resumeUrl = try {
                         view?.url ?: GAME_URL
                     } catch (_: Exception) {
@@ -275,6 +342,19 @@ class MainActivity : AppCompatActivity() {
                         }
                         return true
                     }
+                    val level = consoleMessage?.messageLevel()
+                    if (level == ConsoleMessage.MessageLevel.ERROR ||
+                        level == ConsoleMessage.MessageLevel.WARNING ||
+                        msg.contains("unity", ignoreCase = true) ||
+                        msg.contains("webgl", ignoreCase = true)
+                    ) {
+                        val trimmed = if (msg.length > 260) msg.substring(0, 260) + "…" else msg
+                        if (level == ConsoleMessage.MessageLevel.ERROR) {
+                            DiagnosticsLog.error("JS", trimmed)
+                        } else {
+                            DiagnosticsLog.log("JS/$level", trimmed)
+                        }
+                    }
                     return super.onConsoleMessage(consoleMessage)
                 }
             }
@@ -302,7 +382,8 @@ class MainActivity : AppCompatActivity() {
             val script = GameScriptBuilder.buildCombinedInjectSource(
                 fgFps = prefs.targetFps,
                 renderScale = prefs.renderScale,
-                muted = prefs.isMuted
+                muted = prefs.isMuted,
+                borderlessEnabled = prefs.borderlessEnabled
             )
             docStartScriptHandler = WebViewCompat.addDocumentStartJavaScript(
                 wv,
@@ -397,6 +478,37 @@ class MainActivity : AppCompatActivity() {
             lifecycleScope.launch {
                 runManualUpdateCheck()
             }
+        }
+
+        btnBorderlessToggle.setOnClickListener {
+            val next = !prefs.borderlessEnabled
+            prefs.borderlessEnabled = next
+            DiagnosticsLog.log("UI", "borderless toggled -> $next")
+            webView?.let { wv ->
+                registerDocumentStartScript(wv)
+                wv.reload()
+            }
+            refreshMenuUi()
+            setMenuOpen(false)
+        }
+
+        btnCopyDiag.setOnClickListener {
+            val curUrl = try {
+                webView?.url ?: "(none)"
+            } catch (_: Exception) {
+                "(error)"
+            }
+            val header = buildString {
+                appendLine("=== Kurisute Launcher Diagnostics ===")
+                appendLine("Version: v$appVersionName (SDK ${Build.VERSION.SDK_INT}, ${Build.MANUFACTURER} ${Build.MODEL})")
+                appendLine("URL: $curUrl")
+                appendLine("State: zh=${prefs.isChinese}, fps=${prefs.targetFps}, scale=${prefs.renderScale}, borderless=${prefs.borderlessEnabled}")
+                appendLine("Patcher: ready=${lastReadyCount}/3, active=${lastActivePatchLabel ?: "none"}, dict=${localizationPatcher.getDictEntryCount()}, liveFps=${lastLiveFps ?: "n/a"}")
+            }
+            val text = DiagnosticsLog.dump(header)
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("kurisute-diagnostics", text))
+            showToast(getString(R.string.toast_diag_copied))
         }
 
         btnAppUpdateBanner.setOnClickListener {
@@ -517,6 +629,10 @@ class MainActivity : AppCompatActivity() {
             )
         )
 
+        btnBorderlessToggle.text = getString(
+            if (prefs.borderlessEnabled) R.string.action_borderless_on else R.string.action_borderless_off
+        )
+
         updateStatusText()
         updateFooterInfo()
     }
@@ -532,9 +648,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateStatusText() {
+        val activeLabel = lastActivePatchLabel
         val base = when {
             !prefs.isChinese -> getString(R.string.status_jp_mode)
-            lastIsPatching -> getString(R.string.status_zh_patching)
+            !activeLabel.isNullOrEmpty() -> getString(R.string.status_zh_patching_kind, activeLabel)
             lastReadyCount > 0 -> getString(R.string.status_zh_ready, lastReadyCount)
             else -> getString(R.string.status_init)
         }
