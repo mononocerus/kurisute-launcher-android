@@ -84,7 +84,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnScale10: TextView
     private lateinit var btnScale08: TextView
     private lateinit var btnProxyDirect: TextView
-    private lateinit var btnProxyMihomo: TextView
+    private lateinit var btnProxySmart: TextView
+    private lateinit var btnProxyAlways: TextView
     private lateinit var tvProxyStatus: TextView
     private lateinit var proxyControlsRow: LinearLayout
     private lateinit var btnProxySub: TextView
@@ -99,7 +100,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnAppUpdateBanner: TextView
     private lateinit var tvFooterInfo: TextView
 
-    private var appVersionName: String = "1.2.1"
+    private var appVersionName: String = "1.2.2"
     private var latestDownloadUrl: String? = null
     private var isCheckingUpdate = false
     private var autoDisconnectScheduled = false
@@ -137,9 +138,9 @@ class MainActivity : AppCompatActivity() {
         prefs = LauncherPrefs(this)
         hotUpdateManager = HotUpdateManager(this)
         appVersionName = try {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.2.1"
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.2.2"
         } catch (_: Exception) {
-            "1.2.1"
+            "1.2.2"
         }
         localizationPatcher = LocalizationPatcher(this, hotUpdateManager) { readyCount, activePatchLabel ->
             runOnUiThread {
@@ -160,7 +161,7 @@ class MainActivity : AppCompatActivity() {
         setupBackNavigation()
         refreshMenuUi()
 
-        if (prefs.proxyMode == "mihomo" && proxyManager.hasNodes()) {
+        if (prefs.isBuiltInProxyEnabled() && proxyManager.hasNodes()) {
             isProxyStarting = true
             updateLoadingBanner()
             lifecycleScope.launch {
@@ -225,7 +226,8 @@ class MainActivity : AppCompatActivity() {
         btnScale10 = findViewById(R.id.btnScale10)
         btnScale08 = findViewById(R.id.btnScale08)
         btnProxyDirect = findViewById(R.id.btnProxyDirect)
-        btnProxyMihomo = findViewById(R.id.btnProxyMihomo)
+        btnProxySmart = findViewById(R.id.btnProxySmart)
+        btnProxyAlways = findViewById(R.id.btnProxyAlways)
         tvProxyStatus = findViewById(R.id.tvProxyStatus)
         proxyControlsRow = findViewById(R.id.proxyControlsRow)
         btnProxySub = findViewById(R.id.btnProxySub)
@@ -288,9 +290,26 @@ class MainActivity : AppCompatActivity() {
                     super.onPageStarted(view, url, favicon)
                     isPageLoading = true
                     updateLoadingBanner()
-                    if (url != null && (url.contains("accounts.dmm.co.jp") || url.contains("/my/-/login"))) {
+                    if (url != null &&
+                        (url.contains("accounts.dmm.co.jp") || url.contains("/my/-/login")) &&
+                        prefs.isBuiltInProxyEnabled() &&
+                        !proxyManager.isProxyActive() &&
+                        proxyManager.hasNodes()
+                    ) {
+                        // Stop the unproxied login load, start Mihomo first, then reload the login URL through it
+                        view?.stopLoading()
                         cancelAutoDisconnect()
-                        lifecycleScope.launch { proxyManager.onDmmAuthDetected() }
+                        isProxyStarting = true
+                        updateLoadingBanner()
+                        lifecycleScope.launch {
+                            try {
+                                proxyManager.enableLoginProxy("检测到 DMM 登录")
+                            } finally {
+                                isProxyStarting = false
+                                updateLoadingBanner()
+                            }
+                            view?.loadUrl(url)
+                        }
                     }
                 }
 
@@ -299,7 +318,11 @@ class MainActivity : AppCompatActivity() {
                     isPageLoading = false
                     updateLoadingBanner()
                     CookieManager.getInstance().flush()
-                    if (url != null && url.startsWith(GAME_URL) && proxyManager.isProxyActive()) {
+                    if (url != null &&
+                        url.startsWith(GAME_URL) &&
+                        prefs.proxyMode == "smart" &&
+                        proxyManager.isProxyActive()
+                    ) {
                         scheduleAutoDisconnect(PROXY_FALLBACK_DISCONNECT_MS)
                     }
                     if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
@@ -353,7 +376,7 @@ class MainActivity : AppCompatActivity() {
                             if (fps >= 0) {
                                 lastLiveFps = fps
                                 runOnUiThread { updateStatusText() }
-                                if (fps > 0 && proxyManager.isProxyActive()) {
+                                if (fps > 0 && prefs.proxyMode == "smart" && proxyManager.isProxyActive()) {
                                     scheduleAutoDisconnect(PROXY_FPS_DISCONNECT_DELAY_MS)
                                 }
                             }
@@ -367,7 +390,9 @@ class MainActivity : AppCompatActivity() {
                         }
                         return true
                     }
-                    if (msg.contains("login_game_success") || msg.contains("init_game_success")) {
+                    if ((msg.contains("login_game_success") || msg.contains("init_game_success")) &&
+                        prefs.proxyMode == "smart"
+                    ) {
                         cancelAutoDisconnect()
                         lifecycleScope.launch { proxyManager.onGameEntered() }
                     }
@@ -451,7 +476,7 @@ class MainActivity : AppCompatActivity() {
             refreshMenuUi()
             showToast(getString(R.string.toast_lang_zh))
             setMenuOpen(false)
-            webView?.reload()
+            reloadWithProxyIfNeeded(loadHomeUrl = false, reason = "切换语言")
         }
 
         btnLangJp.setOnClickListener {
@@ -460,7 +485,7 @@ class MainActivity : AppCompatActivity() {
             refreshMenuUi()
             showToast(getString(R.string.toast_lang_jp))
             setMenuOpen(false)
-            webView?.reload()
+            reloadWithProxyIfNeeded(loadHomeUrl = false, reason = "切换语言")
         }
 
         btnFps30.setOnClickListener { switchFps(30) }
@@ -480,17 +505,38 @@ class MainActivity : AppCompatActivity() {
             showToast("已切换为直连模式")
         }
 
-        btnProxyMihomo.setOnClickListener {
-            prefs.proxyMode = "mihomo"
+        btnProxySmart.setOnClickListener {
+            prefs.proxyMode = "smart"
+            refreshMenuUi()
+            if (!proxyManager.hasNodes()) {
+                showSubscriptionDialog()
+            } else {
+                reloadWithProxyIfNeeded(loadHomeUrl = true, reason = "切换智能代理")
+                showToast("已切换为智能开启（进游戏自动断）")
+            }
+        }
+
+        btnProxyAlways.setOnClickListener {
+            prefs.proxyMode = "always"
+            cancelAutoDisconnect()
             refreshMenuUi()
             if (!proxyManager.hasNodes()) {
                 showSubscriptionDialog()
             } else {
                 lifecycleScope.launch {
-                    proxyManager.enableLoginProxy("手动开启代理", isManual = true)
-                    webView?.loadUrl(GAME_URL)
+                    if (!proxyManager.isProxyActive()) {
+                        isProxyStarting = true
+                        updateLoadingBanner()
+                        try {
+                            proxyManager.enableLoginProxy("常驻代理")
+                        } finally {
+                            isProxyStarting = false
+                            updateLoadingBanner()
+                        }
+                    }
+                    updateProxyUi(proxyManager.getStatus())
                 }
-                showToast("正在启动内置登录代理…")
+                showToast("已切换为一直开启")
             }
         }
 
@@ -499,12 +545,12 @@ class MainActivity : AppCompatActivity() {
 
         btnReload.setOnClickListener {
             setMenuOpen(false)
-            webView?.reload()
+            reloadWithProxyIfNeeded(loadHomeUrl = false, reason = "手动刷新")
         }
 
         btnHome.setOnClickListener {
             setMenuOpen(false)
-            webView?.loadUrl(GAME_URL)
+            reloadWithProxyIfNeeded(loadHomeUrl = true, reason = "返回主页")
         }
 
         btnMute.setOnClickListener {
@@ -529,17 +575,17 @@ class MainActivity : AppCompatActivity() {
             prefs.borderlessEnabled = next
             webView?.let { wv ->
                 registerDocumentStartScript(wv)
-                wv.reload()
             }
             refreshMenuUi()
             setMenuOpen(false)
+            reloadWithProxyIfNeeded(loadHomeUrl = false, reason = "切换去白边")
         }
 
         btnClearCache.setOnClickListener {
             val deleted = localizationPatcher.clearPatchCache()
             showToast(getString(R.string.toast_cache_cleared, deleted))
             setMenuOpen(false)
-            webView?.reload()
+            reloadWithProxyIfNeeded(loadHomeUrl = false, reason = "清理补丁缓存")
         }
 
         btnAppUpdateBanner.setOnClickListener {
@@ -574,7 +620,7 @@ class MainActivity : AppCompatActivity() {
         try {
             var proxyPort = proxyManager.getMixedPort()
             // Auto-start user's configured Mihomo node temporarily so update checks succeed without phone VPN
-            if (proxyPort == null && prefs.proxyMode == "mihomo" && proxyManager.hasNodes()) {
+            if (proxyPort == null && prefs.isBuiltInProxyEnabled() && proxyManager.hasNodes()) {
                 try {
                     proxyPort = proxyManager.startMihomo()
                     tempStartedMihomo = true
@@ -592,7 +638,7 @@ class MainActivity : AppCompatActivity() {
                     updateFooterInfo()
                     showToast(getString(R.string.toast_dict_updated_reloading, count))
                     setMenuOpen(false)
-                    webView?.reload()
+                    reloadWithProxyIfNeeded(loadHomeUrl = false, reason = "词典热更重载")
                 }
                 dictRes.error != null && appRes.error != null -> {
                     showToast(getString(R.string.toast_update_failed))
@@ -644,16 +690,37 @@ class MainActivity : AppCompatActivity() {
         showToast(getString(R.string.toast_fps_set, fps))
     }
 
+    private fun reloadWithProxyIfNeeded(loadHomeUrl: Boolean = false, reason: String = "刷新页面") {
+        cancelAutoDisconnect()
+        lifecycleScope.launch {
+            if (prefs.isBuiltInProxyEnabled() && proxyManager.hasNodes() && !proxyManager.isProxyActive()) {
+                isProxyStarting = true
+                updateLoadingBanner()
+                try {
+                    proxyManager.enableLoginProxy(reason)
+                } finally {
+                    isProxyStarting = false
+                    updateLoadingBanner()
+                }
+            }
+            if (loadHomeUrl) {
+                webView?.loadUrl(GAME_URL)
+            } else {
+                webView?.reload()
+            }
+        }
+    }
+
     private fun switchRenderScale(scale: Float, label: String) {
         if (abs(prefs.renderScale - scale) < 0.01f) return
         prefs.renderScale = scale
         refreshMenuUi()
         webView?.let { wv ->
             registerDocumentStartScript(wv)
-            wv.reload()
         }
         showToast(getString(R.string.toast_scale_set, label))
         setMenuOpen(false)
+        reloadWithProxyIfNeeded(loadHomeUrl = false, reason = "切换渲染倍率")
     }
 
     private fun refreshMenuUi() {
@@ -687,16 +754,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateProxyUi(status: MihomoProxyManager.ProxyStatus) {
-        val isMihomo = status.mode == "mihomo"
-        applySegmentStyle(btnProxyDirect, !isMihomo)
-        applySegmentStyle(btnProxyMihomo, isMihomo)
-        proxyControlsRow.visibility = if (isMihomo) View.VISIBLE else View.GONE
+        val isDirect = status.mode == "direct"
+        val isSmart = status.mode == "smart"
+        val isAlways = status.mode == "always"
+        applySegmentStyle(btnProxyDirect, isDirect)
+        applySegmentStyle(btnProxySmart, isSmart)
+        applySegmentStyle(btnProxyAlways, isAlways)
+        proxyControlsRow.visibility = if (!isDirect) View.VISIBLE else View.GONE
 
         tvProxyStatus.text = when {
-            !isMihomo -> getString(R.string.proxy_status_direct)
+            isDirect -> getString(R.string.proxy_status_direct)
             status.lastError.isNotEmpty() -> getString(R.string.proxy_status_error, status.lastError)
             !status.mihomoAvailable -> "未找到内置内核（请检查架构）"
             status.nodeCount == 0 -> getString(R.string.proxy_status_no_nodes)
+            status.proxyActive && isAlways -> getString(R.string.proxy_status_always_active, status.selectedNode)
             status.proxyActive -> getString(R.string.proxy_status_active, status.selectedNode)
             status.phase == MihomoProxyManager.Phase.GAME_DIRECT -> getString(R.string.proxy_status_game_direct)
             else -> getString(R.string.proxy_status_ready, status.selectedNode, status.nodeCount)
@@ -742,9 +813,11 @@ class MainActivity : AppCompatActivity() {
                         proxyManager.importRawSubscription(raw)
                     }
                     if (res.ok) {
-                        prefs.proxyMode = "mihomo"
+                        if (prefs.proxyMode == "direct") {
+                            prefs.proxyMode = "smart"
+                        }
                         showToast("导入成功：${res.count} 个节点（日本 ${res.japanCount} 个）")
-                        proxyManager.enableLoginProxy("导入订阅", isManual = false)
+                        proxyManager.enableLoginProxy("导入订阅")
                         webView?.loadUrl(GAME_URL)
                     } else {
                         showToast(res.error.ifEmpty { "订阅导入失败" })
@@ -762,8 +835,8 @@ class MainActivity : AppCompatActivity() {
                     val res = proxyManager.fetchSubscription(saved)
                     if (res.ok) {
                         showToast("已刷新：${res.count} 个节点（日本 ${res.japanCount} 个）")
-                        if (prefs.proxyMode == "mihomo") {
-                            proxyManager.enableLoginProxy("刷新订阅", isManual = false)
+                        if (prefs.isBuiltInProxyEnabled()) {
+                            proxyManager.enableLoginProxy("刷新订阅")
                             webView?.loadUrl(GAME_URL)
                         }
                     } else {
@@ -796,7 +869,7 @@ class MainActivity : AppCompatActivity() {
                     try {
                         proxyManager.selectNode(chosen)
                         if (!proxyManager.isProxyActive()) {
-                            proxyManager.enableLoginProxy("切换节点", isManual = true)
+                            proxyManager.enableLoginProxy("切换节点")
                         }
                         showToast("已切至：$chosen")
                         webView?.loadUrl(GAME_URL)
@@ -814,7 +887,7 @@ class MainActivity : AppCompatActivity() {
                         if (best != null) {
                             proxyManager.selectNode(best.first.name)
                             if (!proxyManager.isProxyActive()) {
-                                proxyManager.enableLoginProxy("测速选最快", isManual = true)
+                                proxyManager.enableLoginProxy("测速选最快")
                             }
                             showToast("最快节点：${best.first.name} (${best.second} ms)")
                             webView?.loadUrl(GAME_URL)
@@ -826,14 +899,14 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
-            .setNeutralButton(if (proxyManager.isProxyActive()) "切回直连" else "开启代理") { _, _ ->
+            .setNeutralButton(if (proxyManager.isProxyActive()) "临时断开" else "立即开启") { _, _ ->
                 lifecycleScope.launch {
                     if (proxyManager.isProxyActive()) {
                         cancelAutoDisconnect()
                         proxyManager.switchToDirect("手动断开代理")
                         showToast("已切回直连")
                     } else {
-                        proxyManager.enableLoginProxy("手动开启代理", isManual = true)
+                        proxyManager.enableLoginProxy("手动开启代理")
                         showToast("已开启登录代理")
                         webView?.loadUrl(GAME_URL)
                     }

@@ -44,8 +44,21 @@ class LauncherPrefs(context: Context) {
         set(value) = sp.edit().putBoolean(KEY_BORDERLESS_ENABLED, value).apply()
 
     var proxyMode: String
-        get() = if (sp.getString(KEY_PROXY_MODE, "direct") == "mihomo") "mihomo" else "direct"
-        set(value) = sp.edit().putString(KEY_PROXY_MODE, if (value == "mihomo") "mihomo" else "direct").apply()
+        get() = when (sp.getString(KEY_PROXY_MODE, "direct")) {
+            "smart", "mihomo" -> "smart" // map legacy "mihomo" to "smart"
+            "always" -> "always"
+            else -> "direct"
+        }
+        set(value) {
+            val safe = when (value) {
+                "smart", "mihomo" -> "smart"
+                "always" -> "always"
+                else -> "direct"
+            }
+            sp.edit().putString(KEY_PROXY_MODE, safe).apply()
+        }
+
+    fun isBuiltInProxyEnabled(): Boolean = proxyMode == "smart" || proxyMode == "always"
 
     var subscriptionUrl: String
         get() = sp.getString(KEY_SUB_URL, "").orEmpty()

@@ -45,7 +45,7 @@ class MihomoProxyManager(
     private val onStatusChange: (ProxyStatus) -> Unit
 ) {
 
-    enum class Phase { DIRECT, LOGIN_PROXY, MANUAL_PROXY, GAME_DIRECT }
+    enum class Phase { DIRECT, LOGIN_PROXY, ALWAYS_PROXY, GAME_DIRECT }
 
     data class ProxyStatus(
         val mode: String,
@@ -526,9 +526,9 @@ class MihomoProxyManager(
         results.sortedWith(compareBy({ if (it.second > 0) 0 else 1 }, { if (it.second > 0) it.second else Int.MAX_VALUE }))
     }
 
-    suspend fun enableLoginProxy(reason: String = "登录阶段", isManual: Boolean = false) = withContext(Dispatchers.IO) {
+    suspend fun enableLoginProxy(reason: String = "登录阶段") = withContext(Dispatchers.IO) {
         lastError = ""
-        if (prefs.proxyMode != "mihomo") {
+        if (!prefs.isBuiltInProxyEnabled()) {
             switchToDirect("当前为直连模式")
             return@withContext
         }
@@ -561,7 +561,7 @@ class MihomoProxyManager(
                 }
             }
             proxyActive = true
-            phase = if (isManual) Phase.MANUAL_PROXY else Phase.LOGIN_PROXY
+            phase = if (prefs.proxyMode == "always") Phase.ALWAYS_PROXY else Phase.LOGIN_PROXY
             emit()
         } catch (e: Exception) {
             lastError = e.message ?: "启动代理失败"
@@ -587,13 +587,13 @@ class MihomoProxyManager(
     }
 
     suspend fun onGameEntered() {
-        if (proxyActive && phase != Phase.MANUAL_PROXY) {
+        if (prefs.proxyMode == "smart" && proxyActive) {
             switchToDirect("已进入游戏，自动切直连")
         }
     }
 
     suspend fun onDmmAuthDetected() {
-        if (prefs.proxyMode == "mihomo" && !proxyActive && hasNodes()) {
+        if (prefs.isBuiltInProxyEnabled() && !proxyActive && hasNodes()) {
             enableLoginProxy("检测到 DMM 登录/鉴权")
         }
     }

@@ -264,24 +264,36 @@
                         android:id="@+id/btnProxyDirect"
                         android:layout_width="0dp"
                         android:layout_height="34dp"
-                        android:layout_marginEnd="6dp"
+                        android:layout_marginEnd="4dp"
                         android:layout_weight="1"
                         android:background="@drawable/bg_seg_selected"
                         android:gravity="center"
                         android:text="@string/proxy_direct"
                         android:textColor="@color/text_primary"
-                        android:textSize="12sp" />
+                        android:textSize="11.5sp" />
 
                     <TextView
-                        android:id="@+id/btnProxyMihomo"
+                        android:id="@+id/btnProxySmart"
+                        android:layout_width="0dp"
+                        android:layout_height="34dp"
+                        android:layout_marginEnd="4dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_seg_unselected"
+                        android:gravity="center"
+                        android:text="@string/proxy_smart"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="11.5sp" />
+
+                    <TextView
+                        android:id="@+id/btnProxyAlways"
                         android:layout_width="0dp"
                         android:layout_height="34dp"
                         android:layout_weight="1"
                         android:background="@drawable/bg_seg_unselected"
                         android:gravity="center"
-                        android:text="@string/proxy_mihomo"
+                        android:text="@string/proxy_always"
                         android:textColor="@color/text_secondary"
-                        android:textSize="12sp" />
+                        android:textSize="11.5sp" />
                 </LinearLayout>
 
                 <TextView
