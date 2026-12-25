@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_obsidian">#0D0F14</color>
+    <color name="panel_bg">#F0111622</color>
+    <color name="panel_border">#2A3548</color>
+    <color name="scrim">#66000000</color>
+    <color name="accent_blue">#2563EB</color>
+    <color name="accent_blue_light">#93C5FD</color>
+    <color name="btn_surface">#1E293B</color>
+    <color name="btn_surface_pressed">#334155</color>
+    <color name="btn_stroke">#334155</color>
+    <color name="text_primary">#F8FAFC</color>
+    <color name="text_secondary">#94A3B8</color>
+    <color name="text_hint">#64748B</color>
+</resources>

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">遗宝登陆器</string>
+    <string name="game_title">クリステの遺宝X</string>
+    <string name="menu_toggle_desc">打开菜单</string>
+    <string name="menu_close">×</string>
+    <string name="menu_close_desc">关闭菜单</string>
+
+    <string name="label_language">语言切换</string>
+    <string name="lang_zh">简体中文</string>
+    <string name="lang_jp">日文原版</string>
+
+    <string name="label_fps">帧率上限</string>
+    <string name="fps_30">30 FPS 省电</string>
+    <string name="fps_60">60 FPS 流畅</string>
+
+    <string name="label_scale">渲染倍率</string>
+    <string name="scale_10">1.0x 清晰</string>
+    <string name="scale_08">0.8x 低发热</string>
+
+    <string name="label_actions">快捷操作</string>
+    <string name="action_reload">刷新</string>
+    <string name="action_home">主页</string>
+    <string name="action_mute">静音</string>
+    <string name="action_unmute">已静音</string>
+
+    <string name="status_init">等待资源清单…</string>
+    <string name="status_zh_ready">汉化已就绪 (%1$d/3)</string>
+    <string name="status_zh_patching">正在应用汉化补丁…</string>
+    <string name="status_jp_mode">当前：日文原版</string>
+    <string name="status_with_fps">%1$s · %2$d FPS</string>
+
+    <string name="proxy_hint">登录 DMM 时请先开启手机代理，进入游戏后可关闭</string>
+    <string name="toast_lang_zh">已切换为简体中文，正在重载…</string>
+    <string name="toast_lang_jp">已切换为日文原版，正在重载…</string>
+    <string name="toast_fps_set">帧率上限已切换为 %1$d FPS</string>
+    <string name="toast_scale_set">渲染倍率已切换为 %1$s，正在重载…</string>
+    <string name="toast_press_back_exit">再按一次返回退出</string>
+    <string name="toast_renderer_recovered">WebGL 渲染进程已恢复，正在重载…</string>
+</resources>

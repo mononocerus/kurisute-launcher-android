@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer luminous crystal diamond -->
+    <path
+        android:fillColor="#2563EB"
+        android:pathData="M54,24L74,54L54,84L34,54Z" />
+    <!-- Top-left facet -->
+    <path
+        android:fillColor="#60A5FA"
+        android:pathData="M54,24L34,54L54,54Z" />
+    <!-- Top-right facet -->
+    <path
+        android:fillColor="#93C5FD"
+        android:pathData="M54,24L74,54L54,54Z" />
+    <!-- Bottom-left facet -->
+    <path
+        android:fillColor="#1D4ED8"
+        android:pathData="M34,54L54,84L54,54Z" />
+    <!-- Center core sparkle -->
+    <path
+        android:fillColor="#DBEAFE"
+        android:pathData="M54,39L62,54L54,69L46,54Z" />
+</vector>
