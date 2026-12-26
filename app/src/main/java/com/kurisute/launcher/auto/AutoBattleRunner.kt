@@ -224,8 +224,8 @@ class AutoBattleRunner(
 
     fun onProtoEvent(msgId: Int) {
         when (msgId) {
-            97 -> emitEvent("msg97")
-            3090 -> emitEvent("msg3090")
+            97, 2202 -> emitEvent("msg97")
+            3075, 3090 -> emitEvent("msg3090")
             3039 -> emitEvent("msg3039")
             3031, 3051 -> emitEvent("stage_prepare")
             3033, 3053 -> emitEvent("stage_entered")
@@ -1183,6 +1183,17 @@ class AutoBattleRunner(
         }
     }
 
+    private fun formatRepeatStatus(prefix: String): String {
+        val remLim = (staminaPolicy.maxLimited - staminaPolicy.usedLimited).coerceAtLeast(0)
+        val remNor = (staminaPolicy.maxNormal - staminaPolicy.usedNormal).coerceAtLeast(0)
+        val est = tracker.estimateRepeatBattles(remLim, remNor)
+        return if (est.estimatedBattles != null) {
+            "$prefix 胜 $wins · 约剩 ${est.estimatedBattles} 场（体${est.currentStamina}/耗${est.stageCost}）"
+        } else {
+            "$prefix 胜 $wins · 限${staminaPolicy.usedLimited}/${staminaPolicy.maxLimited} 普${staminaPolicy.usedNormal}/${staminaPolicy.maxNormal}"
+        }
+    }
+
     fun startRepeatBattle(options: RunOptions) {
         if (running) stop("停止当前任务")
         running = true
@@ -1247,7 +1258,7 @@ class AutoBattleRunner(
                 }
 
                 while (running && token == runToken) {
-                    report("重复刷关中（胜 $wins · 限${staminaPolicy.usedLimited}/${staminaPolicy.maxLimited} 普${staminaPolicy.usedNormal}/${staminaPolicy.maxNormal}）…")
+                    report(formatRepeatStatus("重复刷关"))
                     if (!inSettlement) {
                         waitForEvent(token, 300_000L) { it == "stage_result" }
                     }
@@ -1281,7 +1292,10 @@ class AutoBattleRunner(
                     wins++
                     consecutiveDefeats = 0
                     val repeatStageId = tracker.currentStageId
-                    report("已胜 $wins 场，点击再来一遍…")
+                    val curStam = tracker.currentStamina
+                    val stageCost = if (repeatStageId.isNotEmpty()) tracker.getStageCostMeta(repeatStageId)?.stamina else null
+                    val likelyShort = curStam != null && stageCost != null && stageCost > 0 && curStam < stageCost
+                    report(formatRepeatStatus("点击再来一遍"))
 
                     val retried = try {
                         repeatUntilEvent(
@@ -1290,8 +1304,8 @@ class AutoBattleRunner(
                             predicate = {
                                 it == "msg3039" || it == "stage_prepare" || it == "stage_entered" || it == "stage_start"
                             },
-                            intervalMs = 2200L,
-                            maxAttempts = 2,
+                            intervalMs = if (likelyShort) 2000L else 2200L,
+                            maxAttempts = if (likelyShort) 1 else 2,
                             label = "再来一遍"
                         )
                         true
@@ -1306,7 +1320,7 @@ class AutoBattleRunner(
                         val hasBudget = sp.enabled && (sp.usedLimited < sp.maxLimited || sp.usedNormal < sp.maxNormal)
                         if (!hasBudget) {
                             try { tapNorm(RESULT_EXIT) } catch (_: Throwable) {}
-                            stop("体力及药水已用完（共胜 $wins 场 · 败 $defeats 场）")
+                            stop("体力及自然恢复已全部打完（共胜 $wins 场 · 败 $defeats 场）")
                             return@launch
                         }
                         if (!repeatStageId.matches(Regex("^5[123]\\d{5}$"))) {

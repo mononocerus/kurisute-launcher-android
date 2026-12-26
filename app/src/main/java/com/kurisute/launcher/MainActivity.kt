@@ -14,7 +14,9 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.util.Base64
 import android.view.Gravity
 import android.view.MotionEvent
@@ -131,7 +133,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnAppUpdateBanner: TextView
     private lateinit var tvFooterInfo: TextView
 
-    private var appVersionName: String = "1.3.1"
+    private var appVersionName: String = "1.3.2"
     private var latestDownloadUrl: String? = null
     private var isCheckingUpdate = false
     private var autoDisconnectScheduled = false
@@ -179,9 +181,9 @@ class MainActivity : AppCompatActivity() {
         prefs = LauncherPrefs(this)
         hotUpdateManager = HotUpdateManager(this)
         appVersionName = try {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.3.1"
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.3.2"
         } catch (_: Exception) {
-            "1.3.1"
+            "1.3.2"
         }
         gameStateTracker = GameStateTracker()
         stageSlotOcr = StageSlotOcr()
@@ -1690,11 +1692,41 @@ class MainActivity : AppCompatActivity() {
         rowPots.addView(colNormal)
         potCard.addView(rowPots)
 
+        val tvEstimate = TextView(this).apply {
+            setTextColor(Color.parseColor("#86EFAC"))
+            textSize = 11f
+            setPadding(0, dp(6), 0, 0)
+        }
+        fun refreshEstimate() {
+            val rawLim = etLimited.text?.toString()?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+            val rawNor = etNormal.text?.toString()?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+            val maxLim = if (inv.known) rawLim.coerceAtMost(inv.limitedTotal) else rawLim
+            val maxNor = if (inv.known) rawNor.coerceAtMost(inv.normalSmallCount) else rawNor
+            val est = gameStateTracker.estimateRepeatBattles(maxLim, maxNor)
+            tvEstimate.text = when {
+                est.estimatedBattles != null && est.stageCost != null ->
+                    "预计可打 ${est.estimatedBattles} 场（单场耗 ${est.stageCost} 体 · 总可用 ${est.totalStamina} 体 = 当前 ${est.currentStamina} + 药水 ${est.potionStamina}，余 ${est.remainderStamina} 体；自然恢复体力会自动打完）"
+                est.totalStamina != null ->
+                    "总可用体力 ${est.totalStamina}（当前 ${est.currentStamina} + 药水 ${est.potionStamina}）· 进入关卡后自动按单场消耗算精确场次（含自然恢复）"
+                else ->
+                    "药水可补 ${est.potionStamina} 体力（每瓶 +30），进游戏后自动读取当前体力与关卡消耗"
+            }
+        }
+        val potWatcher = object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) { refreshEstimate() }
+        }
+        etLimited.addTextChangedListener(potWatcher)
+        etNormal.addTextChangedListener(potWatcher)
+        refreshEstimate()
+        potCard.addView(tvEstimate)
+
         potCard.addView(TextView(this).apply {
             text = "优先消耗最快过期的限时药，自动防 999 体力溢出，绝不触碰钻石。"
             setTextColor(Color.parseColor("#94A3B8"))
             textSize = 10f
-            setPadding(0, dp(6), 0, 0)
+            setPadding(0, dp(4), 0, 0)
         })
         container.addView(potCard)
 

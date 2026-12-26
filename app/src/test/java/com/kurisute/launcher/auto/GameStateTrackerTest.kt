@@ -245,4 +245,85 @@ class GameStateTrackerTest {
         assertEquals(3, boss.starCount)
         assertEquals(listOf(true, false, true, true, false), boss.bits)
     }
+
+    @Test
+    fun onProtoPacket_handlesRealMsgIds2202And3075() {
+        val actCleared = buildBytes {
+            fieldBytes(it, 1, "5100600".toByteArray(Charsets.ISO_8859_1))
+            fieldVarint(it, 2, 1)
+        }
+        val actUncleared = buildBytes {
+            fieldBytes(it, 1, "5200601".toByteArray(Charsets.ISO_8859_1))
+        }
+        val msg2202 = buildBytes {
+            fieldBytes(it, 3, actCleared)
+            fieldBytes(it, 3, actUncleared)
+        }
+
+        val towerFloor = buildBytes {
+            fieldBytes(it, 1, "8800104".toByteArray(Charsets.ISO_8859_1))
+            fieldVarint(it, 2, 4)
+            fieldBytes(it, 50, byteArrayOf(1, 1, 1, 1, 0))
+        }
+        val msg3075 = buildBytes {
+            fieldBytes(it, 1, towerFloor)
+        }
+
+        val tracker = GameStateTracker()
+        tracker.onProtoPacket(2202, msg2202)
+        tracker.onProtoPacket(3075, msg3075)
+
+        assertEquals(listOf(2202, 3075), tracker.getCapturedMsgIds())
+        val act = tracker.activityProgress
+        assertNotNull(act)
+        assertEquals("006", act!!.actCode)
+        assertEquals(1, act.easy.cleared)
+        assertEquals(1, act.normal.total)
+        assertEquals(0, act.normal.cleared)
+
+        assertEquals(1, tracker.towerClearedCount)
+        assertTrue(tracker.buildTowerAdvice(true).towerProgressCaptured)
+    }
+
+    @Test
+    fun estimateRepeatBattles_computesExactCountAndRemainder() {
+        val stamSub = buildBytes { fieldVarint(it, 7, 50) }
+        val msg101 = buildBytes { fieldBytes(it, 7, stamSub) }
+        val tracker = GameStateTracker()
+        tracker.onProtoPacket(101, msg101)
+
+        // With 2 limited + 1 normal potions (+90), total stamina = 140
+        val noCost = tracker.estimateRepeatBattles(maxLimitedPots = 2, maxNormalPots = 1)
+        assertEquals(50, noCost.currentStamina)
+        assertEquals(90, noCost.potionStamina)
+        assertEquals(140, noCost.totalStamina)
+        assertNull(noCost.stageCost)
+        assertNull(noCost.estimatedBattles)
+
+        // Inject parsed stageCosts via reflection-free table row helper using existing parseStageCostsFromBytes check
+        // Verify pure math helper with currentStamina=140 total when stageCost is known by loading a synthetic table
+        val tableDir = java.nio.file.Files.createTempDirectory("kurisute-test-table").toFile()
+        try {
+            val row = ByteArrayOutputStream()
+            fun writeU16Str(s: String) {
+                val b = s.toByteArray(Charsets.UTF_8)
+                row.write((b.size ushr 8) and 0xFF)
+                row.write(b.size and 0xFF)
+                row.write(b)
+            }
+            listOf("5300618", "E006", "name", "0", "1", "15", "0", "3", "19").forEach { writeU16Str(it) }
+            java.io.File(tableDir, "abc-table-sc-v2.bundle").writeBytes(row.toByteArray())
+            assertTrue(tracker.loadTableMetadata(tableDir, force = true))
+            val msg3039 = buildBytes { fieldBytes(it, 1, "5300618".toByteArray(Charsets.ISO_8859_1)) }
+            tracker.onProtoPacket(3039, msg3039)
+
+            val est = tracker.estimateRepeatBattles(maxLimitedPots = 2, maxNormalPots = 1)
+            assertEquals(15, est.stageCost)
+            assertEquals(140, est.totalStamina)
+            assertEquals(9, est.estimatedBattles)
+            assertEquals(5, est.remainderStamina)
+        } finally {
+            tableDir.deleteRecursively()
+        }
+    }
 }

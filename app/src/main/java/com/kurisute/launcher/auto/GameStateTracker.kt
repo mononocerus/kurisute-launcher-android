@@ -55,6 +55,16 @@ class GameStateTracker {
         val currentStamina: Int?
     )
 
+    data class RepeatBattleEstimate(
+        val currentStamina: Int?,
+        val stageId: String,
+        val stageCost: Int?,
+        val potionStamina: Int,
+        val totalStamina: Int?,
+        val estimatedBattles: Int?,
+        val remainderStamina: Int?
+    )
+
     data class StageCostMeta(
         val stamina: Int,
         val isBoss: Boolean,
@@ -659,10 +669,10 @@ class GameStateTracker {
         if (bytes.isEmpty()) return
         capturedMsgIds.add(msgId)
         when (msgId) {
-            97 -> {
+            97, 2202 -> {
                 parseActivityMsg97(bytes)?.let { activityProgress = it }
             }
-            3090 -> {
+            3075, 3090 -> {
                 val (cleared, stars) = parseTowerProgressMsg3090(bytes)
                 if (towerClearedCount == null || cleared > 0 || stars.isNotEmpty()) {
                     towerClearedCount = cleared
@@ -736,6 +746,25 @@ class GameStateTracker {
 
     fun getStageCostMeta(stageId: String): StageCostMeta? = stageCosts[stageId]
 
+    fun estimateRepeatBattles(maxLimitedPots: Int, maxNormalPots: Int): RepeatBattleEstimate {
+        val potStamina = (maxLimitedPots.coerceAtLeast(0) + maxNormalPots.coerceAtLeast(0)) * 30
+        val cur = currentStamina
+        val sid = currentStageId
+        val cost = if (sid.isNotEmpty()) getStageCostMeta(sid)?.stamina else null
+        val total = cur?.let { it + potStamina }
+        val est = if (total != null && cost != null && cost > 0) total / cost else null
+        val rem = if (total != null && cost != null && cost > 0) total % cost else null
+        return RepeatBattleEstimate(
+            currentStamina = cur,
+            stageId = sid,
+            stageCost = cost,
+            potionStamina = potStamina,
+            totalStamina = total,
+            estimatedBattles = est,
+            remainderStamina = rem
+        )
+    }
+
     fun getOwnedCharCount(): Int = ownedChars.size
 
     fun isTableLoaded(): Boolean = bossFloors.isNotEmpty() && charsMeta.isNotEmpty()
@@ -779,7 +808,7 @@ class GameStateTracker {
             if (parsedFloors.isNotEmpty()) bossFloors = parsedFloors
             if (parsedCosts.isNotEmpty()) stageCosts = parsedCosts
             lastLoadedTableKey = key
-            parsedFloors.isNotEmpty() || parsedChars.isNotEmpty()
+            parsedFloors.isNotEmpty() || parsedChars.isNotEmpty() || parsedCosts.isNotEmpty()
         } catch (_: Throwable) {
             false
         }
