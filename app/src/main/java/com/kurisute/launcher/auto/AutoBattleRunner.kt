@@ -204,6 +204,7 @@ class AutoBattleRunner(
     @Volatile private var running: Boolean = false
     @Volatile private var runToken: Int = 0
     @Volatile private var runJob: Job? = null
+    @Volatile private var stageEnded = false
     @Volatile private var inSettlement: Boolean = false
     @Volatile private var wins: Int = 0
     @Volatile private var defeats: Int = 0
@@ -217,11 +218,18 @@ class AutoBattleRunner(
 
     private fun report(msg: String) {
         statusMessage = msg
-        mainHandler.post { onStatusUpdate(running, msg) }
+        val token = runToken
+        mainHandler.post { if (running && token == runToken) onStatusUpdate(true, msg) }
     }
 
     private fun checkAlive(token: Int) {
         if (!running || token != runToken) throw StoppedException()
+    }
+
+    fun onPageLost(reason: String) {
+        if (running) stop(reason)
+        stageEnded = false
+        inSettlement = false
     }
 
     fun stop(reason: String = "已停止自动战斗") {
@@ -250,7 +258,11 @@ class AutoBattleRunner(
             3075, 3090 -> emitEvent("msg3090")
             3039 -> emitEvent("msg3039")
             3031, 3051 -> emitEvent("stage_prepare")
-            3033, 3053 -> emitEvent("stage_entered")
+            3033, 3053 -> {
+                inSettlement = false
+                stageEnded = false
+                emitEvent("stage_entered")
+            }
             3035, 3055 -> emitEvent("stage_settled")
         }
     }
@@ -259,13 +271,16 @@ class AutoBattleRunner(
         when {
             message.contains("eventId:enter_level_") -> {
                 inSettlement = false
+                stageEnded = false
                 emitEvent("enter_level_")
             }
             message.contains("eventId:stage_start") -> {
                 inSettlement = false
+                stageEnded = false
                 emitEvent("stage_start")
             }
             message.contains("eventId:stage_end") -> {
+                stageEnded = true
                 emitEvent("stage_end")
             }
             message.contains("eventId:stage_result") -> {
@@ -310,6 +325,34 @@ class AutoBattleRunner(
         }
     }
 
+    private suspend fun awaitSettlement(token: Int) {
+        if (!inSettlement) {
+            val waiter = Waiter({ it == "stage_result" }, CompletableDeferred())
+            waiters.add(waiter)
+            try {
+                val start = SystemClock.elapsedRealtime()
+                while (!inSettlement) {
+                    checkAlive(token)
+                    if (kotlinx.coroutines.withTimeoutOrNull(15_000L) { waiter.deferred.await() } != null) break
+                    // A lost console signal must never cause another attack or potion tap.
+                    val ui = if (stageEnded) detectSettlementOutcomeUi().first else "NOT_SETTLED"
+                    if (ui != "NOT_SETTLED") {
+                        delay(650L)
+                        checkAlive(token)
+                        if (detectSettlementOutcomeUi().first == ui) break
+                    }
+                    val elapsed = (SystemClock.elapsedRealtime() - start) / 1000
+                    check(elapsed < 300) { "5 分钟未检测到结算，请检查网络或游戏画面" }
+                    if (elapsed >= 60) report("等待结算 ${elapsed}秒 · 胜 $wins · 败 $defeats")
+                }
+            } finally {
+                waiters.remove(waiter)
+            }
+        }
+        stageEnded = false
+        inSettlement = false
+    }
+
     private suspend fun repeatUntilEvent(
         token: Int,
         actionFn: suspend () -> Unit,
@@ -325,10 +368,10 @@ class AutoBattleRunner(
             waiters.add(w)
             try {
                 actionFn()
-                return withTimeout(intervalMs) { deferred.await() }
+                return withTimeout(intervalMs * minOf(attempt, 3)) { deferred.await() }
             } catch (e: StoppedException) {
                 throw e
-            } catch (e: CancellationException) {
+            } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
                 if (!running || token != runToken) throw StoppedException()
                 // timeout waiting for this attempt, retry
             } finally {
@@ -428,7 +471,7 @@ class AutoBattleRunner(
 
     // ==================== PixelCopy Tiny-Rect Sensors ====================
 
-    private suspend fun captureRegionBitmap(region: NormRegion, geom: CanvasGeometry): Bitmap? {
+    private suspend fun captureRegionBitmap(region: NormRegion, geom: CanvasGeometry, preview: Boolean = false): Bitmap? {
         val window = activity.window ?: return null
         val decor = window.decorView
         val winW = decor.width
@@ -446,7 +489,8 @@ class AutoBattleRunner(
         val w = right - left
         val h = bottom - top
         val srcRect = Rect(left, top, right, bottom)
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val bmp = Bitmap.createBitmap(if (preview) minOf(w, 640) else w,
+            if (preview) minOf(h, 360) else h, Bitmap.Config.ARGB_8888)
 
         return suspendCancellableCoroutine { cont ->
             try {
@@ -456,7 +500,7 @@ class AutoBattleRunner(
                     bmp,
                     { result ->
                         if (result == PixelCopy.SUCCESS) {
-                            if (cont.isActive) cont.resume(bmp)
+                            if (cont.isActive) cont.resume(bmp) else bmp.recycle()
                         } else {
                             bmp.recycle()
                             if (cont.isActive) cont.resume(null)
@@ -471,13 +515,27 @@ class AutoBattleRunner(
         }
     }
 
-    private suspend fun sampleRegionRatios(region: NormRegion, geom: CanvasGeometry): ColorRatios {
-        val bmp = captureRegionBitmap(region, geom) ?: return ColorRatios()
+    // One coherent frame for all probes. OCR still uses the original resolution.
+    private suspend fun sampleFrame(geom: CanvasGeometry, vararg regions: NormRegion): List<ColorRatios> {
+        val bmp = captureRegionBitmap(NormRegion(0f, 0f, 1f, 1f), geom, preview = true)
+            ?: return List(regions.size) { ColorRatios() }
         return try {
-            val w = bmp.width
-            val h = bmp.height
-            val pixels = IntArray(w * h)
-            bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+            regions.map { region ->
+                val left = (bmp.width * region.rx).roundToInt().coerceIn(0, bmp.width - 1)
+                val top = (bmp.height * region.ry).roundToInt().coerceIn(0, bmp.height - 1)
+                val w = (bmp.width * region.rw).roundToInt().coerceIn(1, bmp.width - left)
+                val h = (bmp.height * region.rh).roundToInt().coerceIn(1, bmp.height - top)
+                val pixels = IntArray(w * h)
+                bmp.getPixels(pixels, 0, w, left, top, w, h)
+                classify(pixels)
+            }
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    private fun classify(pixels: IntArray): ColorRatios {
+        return run {
             var sampled = 0
             var wood = 0
             var red = 0
@@ -508,15 +566,15 @@ class AutoBattleRunner(
                 gold = gold.toFloat() / sampled,
                 purple = purple.toFloat() / sampled
             )
-        } finally {
-            bmp.recycle()
         }
     }
 
     private suspend fun detectSettlementOutcomeUi(): Pair<String, Boolean> {
         val geom = getCanvasGeometry() ?: return "NOT_SETTLED" to false
-        val banner = sampleRegionRatios(REG_WIN_BANNER, geom)
-        val nextBtn = sampleRegionRatios(REG_RESULT_NEXT_BTN, geom)
+        val probes = sampleFrame(geom, REG_WIN_BANNER,
+            REG_RESULT_NEXT_BTN)
+        val banner = probes[0]
+        val nextBtn = probes[1]
         val isLose = banner.purple > 0.14f && (banner.cream > 0.18f || banner.parchment > 0.18f)
         val isWin = !isLose &&
             (banner.gold > 0.10f || banner.wood > 0.15f) &&
@@ -531,14 +589,22 @@ class AutoBattleRunner(
 
     private suspend fun detectUiAfterCardClick(): String {
         val geom = getCanvasGeometry() ?: return "LOADING"
-        val plaque = sampleRegionRatios(REG_PREP_PLAQUE, geom)
-        val seal = sampleRegionRatios(REG_PREP_WAX_SEAL, geom)
-        val modal = sampleRegionRatios(REG_MODAL_PARCHMENT, geom)
-        val redBtn = sampleRegionRatios(REG_CONFIRM_RED_BTN, geom)
-        val storyBtn = sampleRegionRatios(REG_STORY_BROWN_BTN, geom)
-        val stamX = sampleRegionRatios(REG_STAMINA_CLOSE_X, geom)
-        val stamRib = sampleRegionRatios(REG_STAMINA_GOLD_RIBBON, geom)
-        val stamTop = sampleRegionRatios(REG_STAMINA_TOP_PARCHMENT, geom)
+        val probes = sampleFrame(geom, REG_PREP_PLAQUE,
+            REG_PREP_WAX_SEAL,
+            REG_MODAL_PARCHMENT,
+            REG_CONFIRM_RED_BTN,
+            REG_STORY_BROWN_BTN,
+            REG_STAMINA_CLOSE_X,
+            REG_STAMINA_GOLD_RIBBON,
+            REG_STAMINA_TOP_PARCHMENT)
+        val plaque = probes[0]
+        val seal = probes[1]
+        val modal = probes[2]
+        val redBtn = probes[3]
+        val storyBtn = probes[4]
+        val stamX = probes[5]
+        val stamRib = probes[6]
+        val stamTop = probes[7]
 
         if (stamX.red > 0.30f &&
             (stamTop.parchment > 0.15f || modal.parchment > 0.15f || stamRib.parchment > 0.15f || stamRib.cream > 0.15f) &&
@@ -556,9 +622,12 @@ class AutoBattleRunner(
 
     private suspend fun detectStorySkipUi(): String {
         val geom = getCanvasGeometry() ?: return "LOADING"
-        val skipIcon = sampleRegionRatios(REG_SKIP_ICON, geom)
-        val modal = sampleRegionRatios(REG_MODAL_PARCHMENT, geom)
-        val confirmBtn = sampleRegionRatios(REG_SKIP_CONFIRM_BTN, geom)
+        val probes = sampleFrame(geom, REG_SKIP_ICON,
+            REG_MODAL_PARCHMENT,
+            REG_SKIP_CONFIRM_BTN)
+        val skipIcon = probes[0]
+        val modal = probes[1]
+        val confirmBtn = probes[2]
         if (modal.parchment > 0.45f && confirmBtn.wood > 0.25f) return "SKIP_CONFIRM"
         if (skipIcon.wood > 0.15f && skipIcon.cream > 0.15f) return "SKIP_BTN"
         return "LOADING"
@@ -651,7 +720,7 @@ class AutoBattleRunner(
             checkAlive(token)
             tapNorm(STAMINA_CONFIRM)
             // Never count a tap as a potion or repeat it while the response is in flight.
-            val deadline = SystemClock.elapsedRealtime() + 8000L
+            val deadline = SystemClock.elapsedRealtime() + 15_000L
             while (true) {
                 delay(150L)
                 checkAlive(token)
@@ -951,9 +1020,8 @@ class AutoBattleRunner(
             )
         }
 
-        // Silent zero-capture wait during combat
         report("自动战斗中（胜 $wins · 败 $defeats）…")
-        waitForEvent(token, 300_000L) { it == "stage_result" }
+        awaitSettlement(token)
 
         val outcomeUi = waitForVisual(
             token = token,
@@ -1141,7 +1209,7 @@ class AutoBattleRunner(
             } catch (_: StoppedException) {
                 // handled by stop()
             } catch (e: Throwable) {
-                stop("活动推关中止：${e.message ?: e.javaClass.simpleName}")
+                if (token == runToken) stop("活动推关中止：${e.message ?: e.javaClass.simpleName}")
             }
         }
     }
@@ -1219,7 +1287,7 @@ class AutoBattleRunner(
                 }
             } catch (_: StoppedException) {
             } catch (e: Throwable) {
-                stop("爬塔推关中止：${e.message ?: e.javaClass.simpleName}")
+                if (token == runToken) stop("爬塔推关中止：${e.message ?: e.javaClass.simpleName}")
             }
         }
     }
@@ -1336,10 +1404,7 @@ class AutoBattleRunner(
 
                 while (running && token == runToken) {
                     report(formatRepeatStatus("重复刷关"))
-                    if (!inSettlement) {
-                        waitForEvent(token, 300_000L) { it == "stage_result" }
-                    }
-                    inSettlement = false
+                    awaitSettlement(token)
 
                     val outcomeUi = waitForVisual(
                         token = token,
@@ -1445,7 +1510,7 @@ class AutoBattleRunner(
                 }
             } catch (_: StoppedException) {
             } catch (e: Throwable) {
-                stop("重复刷关中止：${e.message ?: e.javaClass.simpleName}")
+                if (token == runToken) stop("重复刷关中止：${e.message ?: e.javaClass.simpleName}")
             }
         }
     }

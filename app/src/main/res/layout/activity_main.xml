@@ -108,7 +108,7 @@
     </LinearLayout>
 
     <!-- Draggable floating edge button -->
-    <TextView
+    <ImageButton
         android:id="@+id/btnMenuToggle"
         android:layout_width="48dp"
         android:layout_height="48dp"
@@ -117,10 +117,7 @@
         android:background="@drawable/bg_fab_pill"
         android:contentDescription="@string/menu_toggle_desc"
         android:elevation="8dp"
-        android:gravity="center"
-        android:text="≡"
-        android:textColor="@color/text_primary"
-        android:textSize="19sp" />
+        android:src="@drawable/ic_edge_menu" />
 
     <!-- Dismiss scrim -->
     <View

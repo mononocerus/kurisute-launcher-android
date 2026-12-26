@@ -11,6 +11,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -676,20 +678,36 @@ class MihomoProxyManager(
         results.sortedWith(compareBy({ if (it.second > 0) 0 else 1 }, { if (it.second > 0) it.second else Int.MAX_VALUE }))
     }
 
-    suspend fun enableLoginProxy(reason: String = "登录阶段") = withContext(Dispatchers.IO) {
+    private val proxySwitch = Mutex()
+
+    private suspend fun awaitOverride(apply: (Runnable) -> Unit) {
+        withContext(Dispatchers.Main) {
+            val done = kotlinx.coroutines.CompletableDeferred<Unit>()
+            apply(Runnable { done.complete(Unit) })
+            check(kotlinx.coroutines.withTimeoutOrNull(10_000L) { done.await() } != null) {
+                "WebView 代理设置超时"
+            }
+        }
+    }
+
+    suspend fun enableLoginProxy(reason: String = "登录阶段") = proxySwitch.withLock {
+        applyLoginProxy(reason)
+    }
+
+    private suspend fun applyLoginProxy(reason: String) = withContext(Dispatchers.IO) {
         lastError = ""
         if (!prefs.isBuiltInProxyEnabled()) {
-            switchToDirect("当前为直连模式")
+            clearLoginProxy("当前为直连模式")
             return@withContext
         }
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
             lastError = "当前系统 WebView 不支持 ProxyController"
-            switchToDirect(lastError)
+            clearLoginProxy(lastError)
             return@withContext
         }
         if (!hasNodes()) {
             lastError = "尚未配置订阅节点，暂用直连"
-            switchToDirect(lastError)
+            clearLoginProxy(lastError)
             return@withContext
         }
 
@@ -706,28 +724,32 @@ class MihomoProxyManager(
                 configBuilder.addBypassRule(rule)
             }
             val proxyConfig = configBuilder.build()
-            withContext(Dispatchers.Main) {
-                ProxyController.getInstance().setProxyOverride(proxyConfig, mainExecutor) {
-                    Log.i(TAG, "ProxyController applied ($reason, mode=${prefs.proxyMode}) -> 127.0.0.1:$port")
-                }
-            }
+            awaitOverride { ProxyController.getInstance().setProxyOverride(proxyConfig, mainExecutor, it) }
+            Log.i(TAG, "ProxyController applied ($reason)")
             proxyActive = true
             phase = if (prefs.proxyMode == "always") Phase.ALWAYS_PROXY else Phase.LOGIN_PROXY
             emit()
         } catch (e: Exception) {
             lastError = e.message ?: "启动代理失败"
             Log.e(TAG, "enableLoginProxy failed", e)
-            switchToDirect("代理启动失败，回退直连")
+            clearLoginProxy("代理启动失败，回退直连")
         }
     }
 
-    suspend fun switchToDirect(reason: String = "已进入游戏") = withContext(Dispatchers.IO) {
+    suspend fun switchToDirect(reason: String = "已进入游戏") = proxySwitch.withLock {
+        clearLoginProxy(reason)
+    }
+
+    private suspend fun clearLoginProxy(reason: String) = withContext(Dispatchers.IO) {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
-            withContext(Dispatchers.Main) {
-                try {
-                    ProxyController.getInstance().clearProxyOverride(mainExecutor) {}
-                } catch (_: Exception) {
-                }
+            try {
+                awaitOverride { ProxyController.getInstance().clearProxyOverride(mainExecutor, it) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = "WebView 未确认切换直连"
+                emit()
+                return@withContext
             }
         }
         proxyActive = false
@@ -737,9 +759,9 @@ class MihomoProxyManager(
         emit()
     }
 
-    suspend fun onGameEntered() {
+    suspend fun onGameEntered() = proxySwitch.withLock {
         if (prefs.proxyMode == "smart" && proxyActive) {
-            switchToDirect("已进入游戏，自动切直连")
+            clearLoginProxy("已进入游戏，自动切直连")
         }
     }
 

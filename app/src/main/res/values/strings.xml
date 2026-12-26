@@ -14,10 +14,10 @@
     <string name="fps_30">30 FPS 省电</string>
     <string name="fps_60">60 FPS 流畅</string>
 
-    <string name="label_scale">渲染倍率</string>
-    <string name="scale_10">1.0x 清晰</string>
-    <string name="scale_08">0.8x 省电</string>
-    <string name="scale_06">0.6x 极省</string>
+    <string name="label_scale">画质增强 · 锐化与色彩</string>
+    <string name="scale_10">关闭</string>
+    <string name="scale_08">增强</string>
+    <string name="scale_06">增强＋超采样</string>
 
     <string name="label_actions">快捷操作</string>
     <string name="action_reload">刷新</string>
@@ -36,9 +36,9 @@
     <string name="toast_lang_zh">已切换为简体中文，正在重载…</string>
     <string name="toast_lang_jp">已切换为日文原版，正在重载…</string>
     <string name="toast_fps_set">帧率上限已切换为 %1$d FPS</string>
-    <string name="toast_scale_set">渲染倍率已切换为 %1$s，正在重载…</string>
+    <string name="toast_scale_set">画质已切换为 %1$s，正在重载…</string>
     <string name="toast_press_back_exit">再按一次返回退出</string>
-    <string name="toast_renderer_recovered">WebGL 渲染进程已恢复，正在重载…</string>
+    <string name="toast_renderer_recovered">渲染进程已退出，正在重建游戏页面…</string>
 
     <string name="action_check_update">检查词典 / 版本更新</string>
     <string name="action_checking_update">正在检查更新…</string>

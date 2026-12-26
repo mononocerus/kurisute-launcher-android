@@ -95,7 +95,8 @@ class MainActivity : AppCompatActivity() {
     private var webView: WebView? = null
     private var docStartScriptHandler: ScriptHandler? = null
 
-    private lateinit var btnMenuToggle: TextView
+    private lateinit var btnMenuToggle: android.widget.ImageButton
+    private lateinit var adaptive: AdaptiveWindow
     private lateinit var menuScrim: View
     private lateinit var menuPanel: FrameLayout
     private lateinit var btnMenuClose: TextView
@@ -133,9 +134,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnAppUpdateBanner: TextView
     private lateinit var tvFooterInfo: TextView
 
-    private var appVersionName: String = "1.3.4"
+    private var appVersionName: String = "1.4.0"
     private var latestDownloadUrl: String? = null
     private var isCheckingUpdate = false
+    private var nativeQuality = false
+    private var pageGeneration = 0
+    private var awaitingNavigation = false
+    private val rendererFailures = java.util.ArrayDeque<Long>()
     private var autoDisconnectScheduled = false
     private var isPageLoading = false
     private var isProxyStarting = false
@@ -171,7 +176,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        WebView.setWebContentsDebuggingEnabled(true)
+        WebView.setWebContentsDebuggingEnabled((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
         enableImmersiveFullscreen()
         setContentView(R.layout.activity_main)
 
@@ -181,9 +186,9 @@ class MainActivity : AppCompatActivity() {
         prefs = LauncherPrefs(this)
         hotUpdateManager = HotUpdateManager(this)
         appVersionName = try {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.3.4"
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.4.0"
         } catch (_: Exception) {
-            "1.3.4"
+            "1.4.0"
         }
         gameStateTracker = GameStateTracker()
         stageSlotOcr = StageSlotOcr()
@@ -227,6 +232,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         setupMenuInteractions()
+        adaptive = AdaptiveWindow(rootContainer).apply {
+            add(R.drawable.ic_edge_battle, btnAutoBattle)
+            add(R.drawable.ic_edge_gem, findViewById(R.id.btnGacha))
+            add(R.drawable.ic_edge_tower, btnTowerHelper)
+            add(R.drawable.ic_edge_refresh, btnReload)
+            observe(this@MainActivity)
+        }
         setupDraggableFab()
         setupBackNavigation()
         refreshMenuUi()
@@ -326,7 +338,8 @@ class MainActivity : AppCompatActivity() {
     private fun createAndAttachWebView(urlToLoad: String) {
         destroyCurrentWebView()
 
-        val wv = WebView(this).apply {
+        val instance = WebView(this)
+        val wv = instance.apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -369,6 +382,9 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                    if (view !== webView) return
+                    if (awaitingNavigation && isProxyStarting) return
+                    awaitingNavigation = false
                     super.onPageStarted(view, url, favicon)
                     isPageLoading = true
                     updateLoadingBanner()
@@ -379,7 +395,9 @@ class MainActivity : AppCompatActivity() {
                         proxyManager.hasNodes()
                     ) {
                         // Stop the unproxied login load, start Mihomo first, then reload the login URL through it
+                        if (isProxyStarting) return
                         view?.stopLoading()
+                        val generation = pageGeneration
                         cancelAutoDisconnect()
                         isProxyStarting = true
                         updateLoadingBanner()
@@ -390,12 +408,16 @@ class MainActivity : AppCompatActivity() {
                                 isProxyStarting = false
                                 updateLoadingBanner()
                             }
-                            view?.loadUrl(url)
+                            if (generation == pageGeneration && view === webView) {
+                                if (proxyManager.isProxyActive()) view?.loadUrl(url)
+                                else showToast("代理未连接，请检查节点后刷新")
+                            }
                         }
                     }
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
+                    if (view !== webView || awaitingNavigation) return
                     super.onPageFinished(view, url)
                     isPageLoading = false
                     updateLoadingBanner()
@@ -411,7 +433,7 @@ class MainActivity : AppCompatActivity() {
                         // Fallback for older System WebViews lacking DOCUMENT_START_SCRIPT
                         val script = GameScriptBuilder.buildCombinedInjectSource(
                             fgFps = prefs.targetFps,
-                            renderScale = prefs.renderScale,
+                            qualityTier = prefs.qualityTier, nativeQuality = nativeQuality,
                             muted = prefs.isMuted,
                             borderlessEnabled = prefs.borderlessEnabled
                         )
@@ -431,18 +453,33 @@ class MainActivity : AppCompatActivity() {
                     view: WebView?,
                     detail: RenderProcessGoneDetail?
                 ): Boolean {
-                    val resumeUrl = try {
-                        view?.url ?: GAME_URL
-                    } catch (_: Exception) {
-                        GAME_URL
+                    if (view == null || view !== webView) return true
+                    cancelAutoDisconnect()
+                    pageGeneration++
+                    isProxyStarting = false
+                    awaitingNavigation = false
+                    webView = null
+                    docStartScriptHandler = null
+                    webViewContainer.removeView(view)
+                    view.destroy()
+                    autoBattleRunner.onPageLost("渲染进程退出，已停止自动战斗，请确认进度后重启任务")
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    while (rendererFailures.isNotEmpty() && now - rendererFailures.first > 90_000L) {
+                        rendererFailures.removeFirst()
                     }
-                    runOnUiThread {
-                        Toast.makeText(
-                            this@MainActivity,
-                            R.string.toast_renderer_recovered,
-                            Toast.LENGTH_LONG
-                        ).show()
-                        createAndAttachWebView(resumeUrl)
+                    rendererFailures.addLast(now)
+                    if (rendererFailures.size > 2) {
+                        isPageLoading = false
+                        updateLoadingBanner()
+                        setMenuOpen(true)
+                        showToast("渲染进程连续退出，已暂停恢复。请降低画质后刷新")
+                    } else {
+                        showToast(getString(R.string.toast_renderer_recovered))
+                        val generation = pageGeneration
+                        lifecycleScope.launch {
+                            kotlinx.coroutines.delay(800L * rendererFailures.size)
+                            if (generation == pageGeneration) reloadWithProxyIfNeeded(true, "恢复游戏")
+                        }
                     }
                     return true
                 }
@@ -450,6 +487,7 @@ class MainActivity : AppCompatActivity() {
 
             webChromeClient = object : WebChromeClient() {
                 override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                    if (instance !== webView || awaitingNavigation) return true
                     val msg = consoleMessage?.message() ?: return super.onConsoleMessage(consoleMessage)
                     if (msg.startsWith(GameScriptBuilder.PERF_CONSOLE_PREFIX)) {
                         try {
@@ -488,7 +526,7 @@ class MainActivity : AppCompatActivity() {
                         autoBattleRunner.onConsoleMessage(msg)
                     }
                     if ((msg.contains("login_game_success") || msg.contains("init_game_success")) &&
-                        prefs.proxyMode == "smart"
+                        prefs.proxyMode == "smart" && !isProxyStarting
                     ) {
                         cancelAutoDisconnect()
                         lifecycleScope.launch { proxyManager.onGameEntered() }
@@ -504,6 +542,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView = wv
+        nativeQuality = GameQuality.apply(wv, prefs.qualityTier)
         webViewContainer.addView(wv)
         registerDocumentStartScript(wv)
         applyMuteState(wv, prefs.isMuted)
@@ -519,7 +558,7 @@ class MainActivity : AppCompatActivity() {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             val script = GameScriptBuilder.buildCombinedInjectSource(
                 fgFps = prefs.targetFps,
-                renderScale = prefs.renderScale,
+                qualityTier = prefs.qualityTier, nativeQuality = nativeQuality,
                 muted = prefs.isMuted,
                 borderlessEnabled = prefs.borderlessEnabled
             )
@@ -588,9 +627,9 @@ class MainActivity : AppCompatActivity() {
         btnFps30.setOnClickListener { switchFps(30) }
         btnFps60.setOnClickListener { switchFps(60) }
 
-        btnScale10.setOnClickListener { switchRenderScale(1.0f, "1.0x") }
-        btnScale08.setOnClickListener { switchRenderScale(0.8f, "0.8x") }
-        btnScale06.setOnClickListener { switchRenderScale(0.6f, "0.6x") }
+        btnScale10.setOnClickListener { switchQuality(0, btnScale10) }
+        btnScale08.setOnClickListener { switchQuality(1, btnScale08) }
+        btnScale06.setOnClickListener { switchQuality(2, btnScale06) }
 
         btnProxyDirect.setOnClickListener {
             prefs.proxyMode = "direct"
@@ -848,35 +887,47 @@ class MainActivity : AppCompatActivity() {
 
     private fun reloadWithProxyIfNeeded(loadHomeUrl: Boolean = false, reason: String = "刷新页面") {
         cancelAutoDisconnect()
+        autoBattleRunner.onPageLost("页面重载，已停止自动战斗，请确认进度后重启任务")
+        val generation = ++pageGeneration
+        awaitingNavigation = true
+        lastLiveFps = 0
         lifecycleScope.launch {
-            if (prefs.isBuiltInProxyEnabled() && proxyManager.hasNodes() && !proxyManager.isProxyActive()) {
+            if (prefs.isBuiltInProxyEnabled() && proxyManager.hasNodes()) {
                 isProxyStarting = true
                 updateLoadingBanner()
                 try {
                     proxyManager.enableLoginProxy(reason)
                 } finally {
-                    isProxyStarting = false
-                    updateLoadingBanner()
+                    if (generation == pageGeneration) {
+                        isProxyStarting = false
+                        updateLoadingBanner()
+                    }
+                }
+                if (generation != pageGeneration) return@launch
+                if (prefs.isBuiltInProxyEnabled() && !proxyManager.isProxyActive()) {
+                    awaitingNavigation = false
+                    showToast("代理未连接，请检查节点后刷新")
+                    return@launch
                 }
             }
-            if (loadHomeUrl) {
-                webView?.loadUrl(GAME_URL)
-            } else {
-                webView?.reload()
-            }
+            val current = webView
+            if (current == null) createAndAttachWebView(GAME_URL)
+            else if (loadHomeUrl) current.loadUrl(GAME_URL)
+            else current.reload()
         }
     }
 
-    private fun switchRenderScale(scale: Float, label: String) {
-        if (abs(prefs.renderScale - scale) < 0.01f) return
-        prefs.renderScale = scale
+    private fun switchQuality(tier: Int, button: TextView) {
+        if (prefs.qualityTier == tier) return
+        prefs.qualityTier = tier
         refreshMenuUi()
         webView?.let { wv ->
+            nativeQuality = GameQuality.apply(wv, tier)
             registerDocumentStartScript(wv)
         }
-        showToast(getString(R.string.toast_scale_set, label))
+        showToast(getString(R.string.toast_scale_set, button.text))
         setMenuOpen(false)
-        reloadWithProxyIfNeeded(loadHomeUrl = false, reason = "切换渲染倍率")
+        reloadWithProxyIfNeeded(reason = "切换画质")
     }
 
     private fun refreshMenuUi() {
@@ -886,9 +937,9 @@ class MainActivity : AppCompatActivity() {
         applySegmentStyle(btnFps30, prefs.targetFps == 30)
         applySegmentStyle(btnFps60, prefs.targetFps == 60)
 
-        applySegmentStyle(btnScale10, prefs.renderScale >= 0.9f)
-        applySegmentStyle(btnScale08, prefs.renderScale in 0.7f..0.89f)
-        applySegmentStyle(btnScale06, prefs.renderScale < 0.7f)
+        applySegmentStyle(btnScale10, prefs.qualityTier == 0)
+        applySegmentStyle(btnScale08, prefs.qualityTier == 1)
+        applySegmentStyle(btnScale06, prefs.qualityTier == 2)
 
         btnMute.text = getString(if (prefs.isMuted) R.string.action_unmute else R.string.action_mute)
         btnMute.setTextColor(
@@ -946,8 +997,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private var pendingDisconnectDelay = Long.MAX_VALUE
     private fun scheduleAutoDisconnect(delayMs: Long) {
-        if (autoDisconnectScheduled && delayMs >= PROXY_FALLBACK_DISCONNECT_MS) return
+        if (awaitingNavigation || isProxyStarting) return
+        if (autoDisconnectScheduled && delayMs >= pendingDisconnectDelay) return
+        pendingDisconnectDelay = delayMs
         mainHandler.removeCallbacks(autoDisconnectRunnable)
         autoDisconnectScheduled = true
         mainHandler.postDelayed(autoDisconnectRunnable, delayMs)
@@ -1213,8 +1267,8 @@ class MainActivity : AppCompatActivity() {
                         dragging = true
                     }
                     if (dragging) {
-                        val maxX = (rootContainer.width - v.width - edgeMarginPx).toFloat()
-                        val maxY = (rootContainer.height - v.height - edgeMarginPx).toFloat()
+                        val maxX = (rootContainer.width - v.width - edgeMarginPx).coerceAtLeast(edgeMarginPx).toFloat()
+                        val maxY = (rootContainer.height - v.height - edgeMarginPx).coerceAtLeast(edgeMarginPx).toFloat()
                         v.x = (startX + dx).coerceIn(edgeMarginPx.toFloat(), maxX)
                         v.y = (startY + dy).coerceIn(edgeMarginPx.toFloat(), maxY)
                     }
@@ -1237,6 +1291,7 @@ class MainActivity : AppCompatActivity() {
                             edgeMarginPx.toFloat()
                         }
                         prefs.fabOnRight = snapRight
+                        adaptive.layout(snapRight)
                         prefs.fabYRatio = if (rootContainer.height > 0) {
                             (v.y + v.height / 2f) / rootContainer.height
                         } else {
@@ -1253,6 +1308,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun placeFabFromPrefs(edgeMarginPx: Int) {
+        adaptive.layout(prefs.fabOnRight)
         val w = rootContainer.width
         val h = rootContainer.height
         if (btnMenuToggle.width <= 0 || btnMenuToggle.height <= 0 ||

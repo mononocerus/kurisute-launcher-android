@@ -1,10 +1,9 @@
 package com.kurisute.launcher
 
-import java.util.Locale
 
 /**
  * Builds the document-start JavaScript injected across all WebView frames:
- * A. Smart Android DPR cap (720p baseline * renderScale) + live requestAnimationFrame FPS limiter
+ * A. Smart Android DPR cap (720p baseline or bounded supersampling) + live requestAnimationFrame FPS limiter
  * B. Fallback WebAudio / HTMLMediaElement mute hook
  * C. Anti-suspend visibility override (keeps Unity running while side menu is open)
  * D. Borderless 16:9 CSS & viewport fit for DMM shell, osapi gadget iframe, and Unity WebGL iframe
@@ -17,17 +16,14 @@ object GameScriptBuilder {
 
     fun buildCombinedInjectSource(
         fgFps: Int,
-        renderScale: Float,
+        qualityTier: Int,
+        nativeQuality: Boolean,
         muted: Boolean,
         borderlessEnabled: Boolean = true
     ): String {
         val safeFps = if (fgFps == 60) 60 else 30
-        val safeScale = when {
-            renderScale < 0.7f -> 0.6f
-            renderScale < 0.9f -> 0.8f
-            else -> 1.0f
-        }
-        val scaleStr = String.format(Locale.US, "%.2f", safeScale)
+        val supersample = qualityTier == 2
+        val svgQuality = qualityTier > 0 && !nativeQuality
         val mutedJs = if (muted) "true" else "false"
         val borderlessJs = if (borderlessEnabled) "true" else "false"
 
@@ -81,7 +77,28 @@ object GameScriptBuilder {
     var host = location.hostname || '';
     var isGameFrame = host === 'games.mofushippo.com' || host.endsWith('.cloudfront.net');
     if (isGameFrame) {
-      var dprScale = $scaleStr;
+      // Older Android: attenuate the sharpened image by local contrast, then boost chroma.
+      if ($svgQuality && !window.__kurisuteQuality) {
+        window.__kurisuteQuality = true;
+        function addFilter() {
+          if (!document.body || document.getElementById('kr-cas')) return;
+          var host = document.createElement('div');
+          host.style.cssText = 'position:absolute;width:0;height:0;pointer-events:none';
+          host.innerHTML = '<svg width="0" height="0"><defs><filter id="kr-cas" color-interpolation-filters="sRGB" x="0%" y="0%" width="100%" height="100%">' +
+            '<feMorphology in="SourceGraphic" operator="dilate" radius="1" result="hi"/>' +
+            '<feMorphology in="SourceGraphic" operator="erode" radius="1" result="lo"/>' +
+            '<feComposite in="hi" in2="lo" operator="arithmetic" k2="1" k3="-1" result="contrast"/>' +
+            '<feConvolveMatrix in="SourceGraphic" order="3" kernelMatrix="0 -1 0 -1 12 -1 0 -1 0" divisor="8" preserveAlpha="true" result="sharp"/>' +
+            '<feComposite in="sharp" in2="contrast" operator="arithmetic" k1="-1" k2="1" result="fine"/>' +
+            '<feComposite in="SourceGraphic" in2="contrast" operator="arithmetic" k1="1" result="edge"/>' +
+            '<feComposite in="fine" in2="edge" operator="arithmetic" k2="1" k3="1"/>' +
+            '<feColorMatrix type="saturate" values="1.07"/></filter></defs></svg>' +
+            '<style>canvas {filter:url(#kr-cas) !important}</style>';
+          document.body.appendChild(host);
+        }
+        if (document.body) addFilter();
+        else document.addEventListener('DOMContentLoaded', addFilter, {once:true});
+      }
       var origDpr = window.__kurisuteOrigDpr || window.devicePixelRatio || 1;
       window.__kurisuteOrigDpr = origDpr;
 
@@ -93,10 +110,10 @@ object GameScriptBuilder {
             get: function () {
               var w = window.innerWidth || 1280;
               var h = window.innerHeight || 720;
-              // Use 720p baseline so 1080p/1440p phones stay crisp (1280x720 at 1.0x, 1024x576 at 0.8x)
-              // instead of collapsing to blurry 360p when CSS height is ~360px.
-              var baseCssH = Math.max(240, Math.min(h, w * 9 / 16));
-              var target = Math.min(origDpr, Math.max(0.5, (720 * dprScale) / baseCssH));
+              var baseCssH = Math.max(1, Math.min(h, w * 9 / 16));
+              // Render above physical resolution where possible, bounded to 2880x1620.
+              var target = $supersample ? Math.min(origDpr * 1.5, 1620 / baseCssH)
+                : Math.min(origDpr, Math.max(0.5, 720 / baseCssH));
               return Math.round(target * 100) / 100;
             }
           });

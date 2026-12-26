@@ -25,20 +25,9 @@ class LauncherPrefs(context: Context) {
             sp.edit().putInt(KEY_TARGET_FPS, safe).apply()
         }
 
-    var renderScale: Float
-        get() = when {
-            sp.getFloat(KEY_RENDER_SCALE, 1.0f) < 0.7f -> 0.6f
-            sp.getFloat(KEY_RENDER_SCALE, 1.0f) < 0.9f -> 0.8f
-            else -> 1.0f
-        }
-        set(value) {
-            val safe = when {
-                value < 0.7f -> 0.6f
-                value < 0.9f -> 0.8f
-                else -> 1.0f
-            }
-            sp.edit().putFloat(KEY_RENDER_SCALE, safe).apply()
-        }
+    var qualityTier: Int
+        get() = sp.getInt("quality_tier", 0).coerceIn(0, 2)
+        set(value) = sp.edit().putInt("quality_tier", value.coerceIn(0, 2)).apply()
 
     var isMuted: Boolean
         get() = sp.getBoolean(KEY_IS_MUTED, false)
@@ -92,7 +81,6 @@ class LauncherPrefs(context: Context) {
     companion object {
         private const val KEY_IS_CHINESE = "is_chinese"
         private const val KEY_TARGET_FPS = "target_fps"
-        private const val KEY_RENDER_SCALE = "render_scale"
         private const val KEY_IS_MUTED = "is_muted"
         private const val KEY_BORDERLESS_ENABLED = "borderless_enabled"
         private const val KEY_SHOW_NET_SPEED = "show_net_speed_overlay"
