@@ -12,6 +12,7 @@ import java.util.Locale
 object GameScriptBuilder {
 
     const val PERF_CONSOLE_PREFIX = "__CRYSTAL_PERF_STATUS__:"
+    const val PROTO_CONSOLE_PREFIX = "__CRYSTAL_PROTO__:"
     const val REGION_BLOCKED_MARKER = "__KURISUTE_REGION_BLOCKED__"
 
     fun buildCombinedInjectSource(
@@ -273,11 +274,10 @@ object GameScriptBuilder {
     }
   } catch (e) {}
 
-  // === D. Borderless DMM shell + 16:9 game iframe fit ===
+  // === D. Borderless DMM shell + compatible 16:9 game iframe fit ===
   try {
-    if (!$borderlessJs) return;
     var h = location.hostname || '';
-    if (h === 'play.games.dmm.co.jp' && location.pathname.indexOf('/game/charsapple_x_879635') === 0) {
+    if ($borderlessJs && h === 'play.games.dmm.co.jp' && location.pathname.indexOf('/game/charsapple_x_879635') === 0) {
       if (!window.__crystalBorderlessInstalled) {
         window.__crystalBorderlessInstalled = true;
 
@@ -320,11 +320,11 @@ object GameScriptBuilder {
             var style = document.createElement('style');
             style.id = 'crystal-borderless-style';
             style.textContent =
-              'html, body { margin:0 !important; padding:0 !important; width:100vw !important; height:100vh !important; overflow:hidden !important; background:#0d0f14 !important; }' +
+              'html, body { margin:0 !important; padding:0 !important; width:100% !important; height:100% !important; overflow:hidden !important; background:#0d0f14 !important; }' +
               'body > *:not(.crystal-game-ancestor) { display:none !important; visibility:hidden !important; }' +
-              '.crystal-game-ancestor { position:static !important; margin:0 !important; padding:0 !important; width:100vw !important; height:100vh !important; max-width:none !important; max-height:none !important; border:none !important; background:#0d0f14 !important; }' +
+              '.crystal-game-ancestor { position:static !important; margin:0 !important; padding:0 !important; width:100% !important; height:100% !important; max-width:none !important; max-height:none !important; border:none !important; background:#0d0f14 !important; }' +
               '.crystal-game-ancestor > *:not(.crystal-game-ancestor):not(.crystal-game-iframe) { display:none !important; }' +
-              'iframe.crystal-game-iframe { position:fixed !important; top:0 !important; left:0 !important; width:100vw !important; height:100vh !important; min-width:100vw !important; min-height:100vh !important; margin:0 !important; padding:0 !important; border:0 !important; z-index:999999 !important; background:#0d0f14 !important; display:block !important; visibility:visible !important; }';
+              'iframe.crystal-game-iframe { position:fixed !important; top:0 !important; left:0 !important; right:0 !important; bottom:0 !important; width:100% !important; height:100% !important; min-width:100% !important; min-height:100% !important; margin:0 !important; padding:0 !important; border:0 !important; z-index:999999 !important; background:#0d0f14 !important; display:block !important; visibility:visible !important; }';
             (document.head || document.documentElement).appendChild(style);
           }
         }
@@ -341,36 +341,197 @@ object GameScriptBuilder {
         }
         setInterval(applyBorderless, 1500);
       }
-      return;
-    }
-
-    if (h === 'osapi.games.dmm.com' || h === 'osapi.dmm.com') {
+    } else if ($borderlessJs && (h === 'osapi.games.dmm.com' || h === 'osapi.dmm.com')) {
       if (!window.__crystalOsapiFitInstalled) {
         window.__crystalOsapiFitInstalled = true;
         var st = document.createElement('style');
         st.textContent =
-          'html, body { margin:0 !important; padding:0 !important; width:100vw !important; height:100vh !important; overflow:hidden !important; background:#0d0f14 !important; }' +
-          'iframe { position:fixed !important; inset:0 !important; width:100vw !important; height:100vh !important; border:0 !important; margin:0 !important; padding:0 !important; }';
+          'html, body { margin:0 !important; padding:0 !important; width:100% !important; height:100% !important; overflow:hidden !important; background:#0d0f14 !important; }' +
+          'iframe { position:fixed !important; top:0 !important; left:0 !important; right:0 !important; bottom:0 !important; width:100% !important; height:100% !important; border:0 !important; margin:0 !important; padding:0 !important; }';
         var addOsapi = function () { (document.head || document.documentElement).appendChild(st); };
         if (document.head || document.documentElement) addOsapi();
         else document.addEventListener('DOMContentLoaded', addOsapi, { once: true });
       }
-      return;
-    }
-
-    if (h === 'games.mofushippo.com' || h.endsWith('.cloudfront.net')) {
+    } else if ($borderlessJs && (h === 'games.mofushippo.com' || h.endsWith('.cloudfront.net'))) {
       if (!window.__crystalIframeFitInstalled) {
         window.__crystalIframeFitInstalled = true;
         var fitStyle = document.createElement('style');
         fitStyle.id = 'crystal-iframe-fit-style';
         fitStyle.textContent =
-          'html, body { margin:0 !important; padding:0 !important; width:100vw !important; height:100vh !important; overflow:hidden !important; background:#0d0f14 !important; display:flex !important; align-items:center !important; justify-content:center !important; }' +
-          '#unity-container { width:min(100vw, calc(100vh * 16 / 9)) !important; height:min(100vh, calc(100vw * 9 / 16)) !important; margin:0 !important; padding:0 !important; display:flex !important; align-items:center !important; justify-content:center !important; position:relative !important; left:auto !important; top:auto !important; transform:none !important; overflow:hidden !important; background:#0d0f14 !important; }' +
-          '#unity-canvas, canvas { width:100% !important; height:100% !important; max-width:none !important; max-height:none !important; display:block !important; background:#0d0f14 !important; }' +
+          'html, body { margin:0 !important; padding:0 !important; width:100% !important; height:100% !important; overflow:hidden !important; background:#0d0f14 !important; display:flex !important; align-items:center !important; justify-content:center !important; }' +
           '#unity-footer, .webgl-footer { display:none !important; }';
-        var addFit = function () { (document.head || document.documentElement).appendChild(fitStyle); };
+        var addFit = function () {
+          var root = document.head || document.documentElement;
+          if (root && !document.getElementById('crystal-iframe-fit-style')) {
+            root.appendChild(fitStyle);
+          }
+        };
         if (document.head || document.documentElement) addFit();
         else document.addEventListener('DOMContentLoaded', addFit, { once: true });
+
+        // Dynamic pixel sizing avoids CSS min() unsupported by older Android System WebViews
+        var fitUnityCanvas = function () {
+          try {
+            var docEl = document.documentElement;
+            var iw = window.innerWidth || 0;
+            var ih = window.innerHeight || 0;
+            var cw = (docEl && docEl.clientWidth) || 0;
+            var ch = (docEl && docEl.clientHeight) || 0;
+            var vw = (iw > 0 && cw > 0) ? Math.min(iw, cw) : (iw || cw);
+            var vh = (ih > 0 && ch > 0) ? Math.min(ih, ch) : (ih || ch);
+            if (vw < 100 || vh < 100) return;
+
+            var targetW = Math.floor(Math.min(vw, vh * 16 / 9));
+            var targetH = Math.floor(Math.min(vh, vw * 9 / 16));
+            var canvas = document.getElementById('unity-canvas') || document.querySelector('canvas');
+            var container = document.getElementById('unity-container') ||
+              document.getElementById('gameContainer') ||
+              (canvas ? canvas.parentElement : null);
+
+            if (container && container !== document.body && container !== document.documentElement) {
+              container.style.setProperty('width', targetW + 'px', 'important');
+              container.style.setProperty('height', targetH + 'px', 'important');
+              container.style.setProperty('margin', '0', 'important');
+              container.style.setProperty('padding', '0', 'important');
+              container.style.setProperty('display', 'flex', 'important');
+              container.style.setProperty('align-items', 'center', 'important');
+              container.style.setProperty('justify-content', 'center', 'important');
+              container.style.setProperty('position', 'relative', 'important');
+              container.style.setProperty('left', 'auto', 'important');
+              container.style.setProperty('top', 'auto', 'important');
+              container.style.setProperty('transform', 'none', 'important');
+              container.style.setProperty('overflow', 'hidden', 'important');
+              container.style.setProperty('background', '#0d0f14', 'important');
+            }
+            if (canvas) {
+              canvas.style.setProperty('width', '100%', 'important');
+              canvas.style.setProperty('height', '100%', 'important');
+              canvas.style.setProperty('max-width', 'none', 'important');
+              canvas.style.setProperty('max-height', 'none', 'important');
+              canvas.style.setProperty('display', 'block', 'important');
+              canvas.style.setProperty('background', '#0d0f14', 'important');
+            }
+          } catch (_) {}
+        };
+
+        if (document.readyState === 'loading') {
+          document.addEventListener('DOMContentLoaded', fitUnityCanvas, { once: true });
+        } else {
+          fitUnityCanvas();
+        }
+        window.addEventListener('resize', fitUnityCanvas);
+        window.addEventListener('orientationchange', function () {
+          setTimeout(fitUnityCanvas, 150);
+          setTimeout(fitUnityCanvas, 450);
+        });
+        setInterval(fitUnityCanvas, 1500);
+      }
+    }
+  } catch (e) {}
+
+  // === E. Lossless binary Protobuf observer for Tower Helper & Auto-Battle Beta ===
+  try {
+    var ph = location.hostname || '';
+    if (ph === 'games.mofushippo.com' || ph.endsWith('.cloudfront.net')) {
+      if (!window.__crystalProtoObserverInstalled) {
+        window.__crystalProtoObserverInstalled = true;
+        var WATCH_IDS = {
+          97: 1,
+          101: 1,
+          1020: 1,
+          3031: 1,
+          3033: 1,
+          3035: 1,
+          3039: 1,
+          3051: 1,
+          3053: 1,
+          3055: 1,
+          3090: 1
+        };
+
+        function readProtoMsgId(u8) {
+          if (!u8 || u8.length < 2 || u8[0] !== 8) return 0;
+          var r = 0;
+          var s = 0;
+          var i = 1;
+          while (i < u8.length && i < 8) {
+            var b = u8[i++];
+            r |= (b & 127) << s;
+            if (!(b & 128)) return r;
+            s += 7;
+          }
+          return 0;
+        }
+
+        function u8ToBase64(u8) {
+          var bin = '';
+          var chunk = 8192;
+          for (var i = 0; i < u8.length; i += chunk) {
+            var end = Math.min(u8.length, i + chunk);
+            var slice = u8.subarray(i, end);
+            bin += String.fromCharCode.apply(null, slice);
+          }
+          return btoa(bin);
+        }
+
+        function emitProtoIfWatched(buf) {
+          try {
+            var u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+            var msgId = readProtoMsgId(u8);
+            if (!WATCH_IDS[msgId]) return;
+            var b64 = u8ToBase64(u8);
+            if (window.__KurisuteBridge && typeof window.__KurisuteBridge.onProto === 'function') {
+              window.__KurisuteBridge.onProto(msgId, b64);
+            } else {
+              console.info('$PROTO_CONSOLE_PREFIX' + JSON.stringify({ msgId: msgId, len: u8.length, b64: b64 }));
+            }
+          } catch (_) {}
+        }
+
+        var origOpen = XMLHttpRequest.prototype.open;
+        var origSend = XMLHttpRequest.prototype.send;
+        XMLHttpRequest.prototype.open = function (method, url) {
+          this.__crystalUrl = typeof url === 'string' ? url : String(url || '');
+          return origOpen.apply(this, arguments);
+        };
+        XMLHttpRequest.prototype.send = function () {
+          if (this.__crystalUrl && this.__crystalUrl.indexOf('games.mofushippo.com/game') !== -1) {
+            this.addEventListener('load', function () {
+              try {
+                if (this.response instanceof ArrayBuffer) {
+                  emitProtoIfWatched(this.response);
+                } else if (ArrayBuffer.isView(this.response)) {
+                  emitProtoIfWatched(new Uint8Array(this.response.buffer, this.response.byteOffset, this.response.byteLength));
+                } else if (typeof Blob !== 'undefined' && this.response instanceof Blob && typeof this.response.arrayBuffer === 'function') {
+                  this.response.arrayBuffer().then(emitProtoIfWatched).catch(function () {});
+                } else if (typeof this.responseText === 'string' && this.responseText.length > 0) {
+                  var u8 = new Uint8Array(this.responseText.length);
+                  for (var i = 0; i < this.responseText.length; i++) {
+                    u8[i] = this.responseText.charCodeAt(i) & 255;
+                  }
+                  emitProtoIfWatched(u8);
+                }
+              } catch (_) {}
+            });
+          }
+          return origSend.apply(this, arguments);
+        };
+
+        if (typeof window.fetch === 'function') {
+          var origFetch = window.fetch.bind(window);
+          window.fetch = function (input, init) {
+            var url = typeof input === 'string' ? input : (input && input.url) || '';
+            var p = origFetch(input, init);
+            if (url.indexOf('games.mofushippo.com/game') !== -1) {
+              p.then(function (resp) {
+                try {
+                  resp.clone().arrayBuffer().then(emitProtoIfWatched).catch(function () {});
+                } catch (_) {}
+              }).catch(function () {});
+            }
+            return p;
+          };
+        }
       }
     }
   } catch (e) {}

@@ -76,4 +76,10 @@
     <string name="proxy_status_error">代理提示：%1$s</string>
     <string name="proxy_traffic_fmt">机场流量：本次 %1$s · 累计 %2$s（点此清零）</string>
     <string name="toast_proxy_traffic_reset">已清零机场流量统计</string>
+
+    <string name="label_assist">辅助功能</string>
+    <string name="action_auto_battle">自动战斗(Beta)</string>
+    <string name="action_tower_helper">爬塔助手</string>
+    <string name="auto_stop">停止</string>
+    <string name="auto_running_default">Beta 自动战斗运行中…</string>
 </resources>

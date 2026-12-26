@@ -59,6 +59,54 @@
         android:textColor="@color/text_primary"
         android:textSize="10.5sp" />
 
+    <!-- Bottom floating Auto-Battle (Beta) emergency stop bar (avoids top banners & WIN/LOSE header) -->
+    <LinearLayout
+        android:id="@+id/autoRunBar"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginStart="16dp"
+        android:layout_marginEnd="16dp"
+        android:layout_marginBottom="8dp"
+        android:background="@drawable/bg_loading_pill"
+        android:elevation="9dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="12dp"
+        android:paddingTop="4dp"
+        android:paddingEnd="6dp"
+        android:paddingBottom="4dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/tvAutoRunStatus"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="10dp"
+            android:ellipsize="end"
+            android:maxWidth="280dp"
+            android:singleLine="true"
+            android:text="@string/auto_running_default"
+            android:textColor="@color/text_primary"
+            android:textSize="11.5sp" />
+
+        <TextView
+            android:id="@+id/btnAutoRunStop"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_stop_btn"
+            android:clickable="true"
+            android:focusable="true"
+            android:paddingStart="12dp"
+            android:paddingTop="4dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="4dp"
+            android:text="@string/auto_stop"
+            android:textColor="#FFFFFF"
+            android:textSize="11.5sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
     <!-- Draggable floating edge button -->
     <TextView
         android:id="@+id/btnMenuToggle"
@@ -493,6 +541,45 @@
                         android:background="@drawable/bg_action_btn"
                         android:gravity="center"
                         android:text="@string/action_clear_cache_short"
+                        android:textColor="@color/text_primary"
+                        android:textSize="11.5sp" />
+                </LinearLayout>
+
+                <!-- Assist features (Auto-Battle Beta & Tower Full-Star Helper) -->
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:layout_marginBottom="6dp"
+                    android:text="@string/label_assist"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="11sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/btnAutoBattle"
+                        android:layout_width="0dp"
+                        android:layout_height="34dp"
+                        android:layout_marginEnd="6dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_action_btn"
+                        android:gravity="center"
+                        android:text="@string/action_auto_battle"
+                        android:textColor="@color/accent_blue_light"
+                        android:textSize="11.5sp" />
+
+                    <TextView
+                        android:id="@+id/btnTowerHelper"
+                        android:layout_width="0dp"
+                        android:layout_height="34dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_action_btn"
+                        android:gravity="center"
+                        android:text="@string/action_tower_helper"
                         android:textColor="@color/text_primary"
                         android:textSize="11.5sp" />
                 </LinearLayout>

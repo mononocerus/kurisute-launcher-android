@@ -12,6 +12,8 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
+import android.text.InputType
+import android.util.Base64
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -20,6 +22,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
@@ -28,9 +31,14 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -44,11 +52,17 @@ import androidx.lifecycle.lifecycleScope
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.kurisute.launcher.auto.AutoBattleRunner
+import com.kurisute.launcher.auto.GameStateTracker
+import com.kurisute.launcher.auto.StageSlotOcr
 import com.kurisute.launcher.patcher.HotUpdateManager
 import com.kurisute.launcher.patcher.LocalizationPatcher
 import com.kurisute.launcher.proxy.MihomoProxyManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.File
 import kotlin.math.abs
 
 class MainActivity : AppCompatActivity() {
@@ -68,6 +82,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var hotUpdateManager: HotUpdateManager
     private lateinit var localizationPatcher: LocalizationPatcher
     private lateinit var proxyManager: MihomoProxyManager
+    private lateinit var gameStateTracker: GameStateTracker
+    private lateinit var stageSlotOcr: StageSlotOcr
+    private lateinit var autoBattleRunner: AutoBattleRunner
 
     private lateinit var rootContainer: FrameLayout
     private lateinit var webViewContainer: FrameLayout
@@ -102,12 +119,17 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnBorderlessToggle: TextView
     private lateinit var btnNetSpeedToggle: TextView
     private lateinit var btnClearCache: TextView
+    private lateinit var btnAutoBattle: TextView
+    private lateinit var btnTowerHelper: TextView
+    private lateinit var autoRunBar: LinearLayout
+    private lateinit var tvAutoRunStatus: TextView
+    private lateinit var btnAutoRunStop: TextView
     private lateinit var loadingBanner: TextView
     private lateinit var tvNetSpeedBadge: TextView
     private lateinit var btnAppUpdateBanner: TextView
     private lateinit var tvFooterInfo: TextView
 
-    private var appVersionName: String = "1.2.5"
+    private var appVersionName: String = "1.3.0"
     private var latestDownloadUrl: String? = null
     private var isCheckingUpdate = false
     private var autoDisconnectScheduled = false
@@ -155,18 +177,26 @@ class MainActivity : AppCompatActivity() {
         prefs = LauncherPrefs(this)
         hotUpdateManager = HotUpdateManager(this)
         appVersionName = try {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.2.5"
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.3.0"
         } catch (_: Exception) {
-            "1.2.5"
+            "1.3.0"
         }
+        gameStateTracker = GameStateTracker()
+        stageSlotOcr = StageSlotOcr()
         // Initialize proxyManager FIRST so LocalizationPatcher can route one-time bundles through Mihomo when active
         proxyManager = MihomoProxyManager(this, prefs) { status ->
             runOnUiThread { updateProxyUi(status) }
         }
+        val patchedBundlesDir = File(filesDir, "patched-bundles")
         localizationPatcher = LocalizationPatcher(
             context = this,
             hotUpdateManager = hotUpdateManager,
-            proxyPortProvider = { proxyManager.getMixedPort() }
+            proxyPortProvider = { proxyManager.getMixedPort() },
+            onTableReady = {
+                lifecycleScope.launch(Dispatchers.IO) {
+                    gameStateTracker.loadTableMetadata(patchedBundlesDir, force = true)
+                }
+            }
         ) { readyCount, activePatchLabel ->
             runOnUiThread {
                 lastReadyCount = readyCount
@@ -175,7 +205,22 @@ class MainActivity : AppCompatActivity() {
                 updateLoadingBanner()
             }
         }
+        autoBattleRunner = AutoBattleRunner(
+            activity = this,
+            scope = lifecycleScope,
+            webViewProvider = { webView },
+            tracker = gameStateTracker,
+            ocr = stageSlotOcr
+        ) { running, message ->
+            updateAutoRunBar(running, message)
+            if (!running && message.isNotBlank()) {
+                showToast(message)
+            }
+        }
         lastReadyCount = localizationPatcher.getReadyCount()
+        lifecycleScope.launch(Dispatchers.IO) {
+            gameStateTracker.loadTableMetadata(patchedBundlesDir)
+        }
 
         setupMenuInteractions()
         setupDraggableFab()
@@ -262,6 +307,11 @@ class MainActivity : AppCompatActivity() {
         btnBorderlessToggle = findViewById(R.id.btnBorderlessToggle)
         btnNetSpeedToggle = findViewById(R.id.btnNetSpeedToggle)
         btnClearCache = findViewById(R.id.btnClearCache)
+        btnAutoBattle = findViewById(R.id.btnAutoBattle)
+        btnTowerHelper = findViewById(R.id.btnTowerHelper)
+        autoRunBar = findViewById(R.id.autoRunBar)
+        tvAutoRunStatus = findViewById(R.id.tvAutoRunStatus)
+        btnAutoRunStop = findViewById(R.id.btnAutoRunStop)
         loadingBanner = findViewById(R.id.loadingBanner)
         tvNetSpeedBadge = findViewById(R.id.tvNetSpeedBadge)
         btnAppUpdateBanner = findViewById(R.id.btnAppUpdateBanner)
@@ -300,7 +350,10 @@ class MainActivity : AppCompatActivity() {
                 setSupportZoom(false)
                 builtInZoomControls = false
                 displayZoomControls = false
+                textZoom = 100
             }
+
+            addJavascriptInterface(KurisuteBridge(), "__KurisuteBridge")
 
             webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(
@@ -409,11 +462,26 @@ class MainActivity : AppCompatActivity() {
                         }
                         return true
                     }
+                    if (msg.startsWith(GameScriptBuilder.PROTO_CONSOLE_PREFIX)) {
+                        try {
+                            val json = JSONObject(msg.removePrefix(GameScriptBuilder.PROTO_CONSOLE_PREFIX))
+                            val msgId = json.optInt("msgId", 0)
+                            val b64 = json.optString("b64", "")
+                            if (msgId > 0 && b64.isNotEmpty()) {
+                                handleIncomingProto(msgId, b64)
+                            }
+                        } catch (_: Exception) {
+                        }
+                        return true
+                    }
                     if (msg == GameScriptBuilder.REGION_BLOCKED_MARKER) {
                         runOnUiThread {
                             showToast(getString(R.string.toast_region_blocked))
                         }
                         return true
+                    }
+                    if (::autoBattleRunner.isInitialized) {
+                        autoBattleRunner.onConsoleMessage(msg)
                     }
                     if ((msg.contains("login_game_success") || msg.contains("init_game_success")) &&
                         prefs.proxyMode == "smart"
@@ -641,6 +709,22 @@ class MainActivity : AppCompatActivity() {
             showToast(getString(R.string.toast_cache_cleared, deleted))
             setMenuOpen(false)
             reloadWithProxyIfNeeded(loadHomeUrl = false, reason = "清理补丁缓存")
+        }
+
+        btnAutoBattle.setOnClickListener {
+            setMenuOpen(false)
+            showAutoBattleDialog()
+        }
+
+        btnTowerHelper.setOnClickListener {
+            setMenuOpen(false)
+            showTowerHelperDialog()
+        }
+
+        btnAutoRunStop.setOnClickListener {
+            if (::autoBattleRunner.isInitialized) {
+                autoBattleRunner.stop("已手动停止自动战斗")
+            }
         }
 
         btnAppUpdateBanner.setOnClickListener {
@@ -1184,6 +1268,361 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
     }
 
+    private fun handleIncomingProto(msgId: Int, b64: String) {
+        if (!::gameStateTracker.isInitialized || b64.isEmpty()) return
+        try {
+            val bytes = Base64.decode(b64, Base64.DEFAULT)
+            if (bytes.isEmpty()) return
+            gameStateTracker.onProtoPacket(msgId, bytes)
+            if (::autoBattleRunner.isInitialized) {
+                autoBattleRunner.onProtoEvent(msgId)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private inner class KurisuteBridge {
+        @JavascriptInterface
+        fun onProto(msgId: Int, b64: String) {
+            handleIncomingProto(msgId, b64)
+        }
+    }
+
+    private fun updateAutoRunBar(running: Boolean, message: String) {
+        if (running) {
+            tvAutoRunStatus.text = message.ifBlank { getString(R.string.auto_running_default) }
+            autoRunBar.visibility = View.VISIBLE
+        } else {
+            autoRunBar.visibility = View.GONE
+        }
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun showTowerHelperDialog() {
+        lifecycleScope.launch {
+            if (!gameStateTracker.isTableLoaded()) {
+                val dir = File(filesDir, "patched-bundles")
+                withContext(Dispatchers.IO) {
+                    gameStateTracker.loadTableMetadata(dir, force = true)
+                }
+            }
+            val payload = gameStateTracker.buildTowerAdvice(prefs.isChinese)
+            if (!payload.tableLoaded) {
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("爬塔满星编队助手")
+                    .setMessage("尚未检测到本地 table 资源包，请先启动进入一次游戏完成资源下载与汉化后再打开。")
+                    .setPositiveButton("知道了", null)
+                    .show()
+                return@launch
+            }
+            if (payload.floors.isEmpty()) {
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("爬塔满星编队助手")
+                    .setMessage("恭喜！当前已读取到的爬塔 Boss 层已全部满星，或暂未匹配到爬塔表。")
+                    .setPositiveButton("知道了", null)
+                    .show()
+                return@launch
+            }
+
+            val jobColors = mapOf(
+                101 to "#60A5FA",
+                102 to "#F87171",
+                103 to "#A78BFA",
+                104 to "#FB923C",
+                105 to "#4ADE80",
+                106 to "#38BDF8",
+                107 to "#FACC15",
+                108 to "#E879F9",
+                109 to "#2DD4BF"
+            )
+
+            val container = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(8), dp(16), dp(8))
+            }
+
+            val spinnerLabels = payload.floors.map { f ->
+                val tag = if (f.hasJobLimit) " · 限:${f.requiredJobNames.joinToString("/")}" else ""
+                "第 ${f.floor} 层 (${f.starsEarned}/${f.totalStars}★$tag)"
+            }
+            val spinner = Spinner(this@MainActivity).apply {
+                adapter = ArrayAdapter(
+                    this@MainActivity,
+                    android.R.layout.simple_spinner_dropdown_item,
+                    spinnerLabels
+                )
+            }
+            container.addView(spinner)
+
+            val scroll = ScrollView(this@MainActivity).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    dp(240)
+                ).apply { topMargin = dp(8) }
+            }
+            val content = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+            scroll.addView(content)
+            container.addView(scroll)
+
+            fun renderFloor(index: Int) {
+                content.removeAllViews()
+                val f = payload.floors.getOrNull(index) ?: return
+
+                val missTitle = TextView(this@MainActivity).apply {
+                    text = "未达成条件（共缺 ${f.missingConditions.size} 项）"
+                    setTextColor(Color.parseColor("#94A3B8"))
+                    textSize = 11.5f
+                    setPadding(0, dp(2), 0, dp(4))
+                }
+                content.addView(missTitle)
+
+                for (c in f.missingConditions) {
+                    val tv = TextView(this@MainActivity).apply {
+                        text = "☆ ${c.text}"
+                        setTextColor(
+                            Color.parseColor(if (c.jobIds.isNotEmpty()) "#FDE047" else "#FCA5A5")
+                        )
+                        textSize = 12f
+                        setPadding(dp(8), dp(4), dp(8), dp(4))
+                        setBackgroundColor(Color.parseColor("#24EF4444"))
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = dp(4) }
+                    }
+                    content.addView(tv)
+                }
+
+                if (f.doneConditions.isNotEmpty()) {
+                    val doneTv = TextView(this@MainActivity).apply {
+                        text = "已达成：" + f.doneConditions.joinToString(" / ") { "★${it.text}" }
+                        setTextColor(Color.parseColor("#64748B"))
+                        textSize = 10.5f
+                        setPadding(0, dp(2), 0, dp(6))
+                    }
+                    content.addView(doneTv)
+                }
+
+                val recHeader = TextView(this@MainActivity).apply {
+                    text = if (f.hasJobLimit) {
+                        "符合职业限制的自有角色（${f.recommendedChars.size} 名，按战力降序）"
+                    } else {
+                        "高战力推荐角色（本层无职业限制）"
+                    }
+                    setTextColor(Color.parseColor("#94A3B8"))
+                    textSize = 11.5f
+                    setPadding(0, dp(4), 0, dp(4))
+                }
+                content.addView(recHeader)
+
+                if (f.recommendedChars.isEmpty()) {
+                    val emptyTv = TextView(this@MainActivity).apply {
+                        text = if (payload.ownedCount == 0) {
+                            "请先登录进入游戏加载自有角色数据"
+                        } else {
+                            "当前账号暂无符合该职业的角色"
+                        }
+                        setTextColor(Color.parseColor("#94A3B8"))
+                        textSize = 11.5f
+                    }
+                    content.addView(emptyTv)
+                } else {
+                    for (ch in f.recommendedChars) {
+                        val row = LinearLayout(this@MainActivity).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                            setPadding(dp(8), dp(6), dp(8), dp(6))
+                            setBackgroundColor(Color.parseColor("#B01E293B"))
+                            layoutParams = LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT
+                            ).apply { bottomMargin = dp(4) }
+                        }
+                        val left = LinearLayout(this@MainActivity).apply {
+                            orientation = LinearLayout.VERTICAL
+                            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                        }
+                        val nameTv = TextView(this@MainActivity).apply {
+                            text = ch.name
+                            setTextColor(Color.parseColor("#F8FAFC"))
+                            textSize = 12f
+                            maxLines = 1
+                        }
+                        val metaTv = TextView(this@MainActivity).apply {
+                            val stars = "★".repeat(ch.rarity.coerceIn(1, 5))
+                            text = "$stars  [${ch.jobName}]  Lv.${ch.level}"
+                            setTextColor(Color.parseColor(jobColors[ch.jobId] ?: "#94A3B8"))
+                            textSize = 10.5f
+                        }
+                        left.addView(nameTv)
+                        left.addView(metaTv)
+
+                        val powerTv = TextView(this@MainActivity).apply {
+                            text = ch.power.toString()
+                            setTextColor(Color.parseColor("#4ADE80"))
+                            textSize = 12.5f
+                            setPadding(dp(8), 0, 0, 0)
+                        }
+                        row.addView(left)
+                        row.addView(powerTv)
+                        content.addView(row)
+                    }
+                }
+            }
+
+            spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    renderFloor(position)
+                }
+
+                override fun onNothingSelected(parent: AdapterView<*>?) {}
+            }
+            renderFloor(0)
+
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("爬塔满星编队助手")
+                .setView(container)
+                .setNegativeButton("关闭", null)
+                .show()
+        }
+    }
+
+    private fun showAutoBattleDialog() {
+        if (autoBattleRunner.isRunning()) {
+            AlertDialog.Builder(this)
+                .setTitle("自动战斗（Beta）运行中")
+                .setMessage(autoBattleRunner.getStatusMessage().ifBlank { "当前正在执行自动战斗任务。" })
+                .setPositiveButton("停止当前任务") { _, _ ->
+                    autoBattleRunner.stop("已手动停止自动战斗")
+                }
+                .setNegativeButton("继续运行", null)
+                .show()
+            return
+        }
+
+        val inv = gameStateTracker.getStaminaInventory()
+        val curStaminaStr = inv.currentStamina?.toString() ?: "未知"
+        val bagHint = if (inv.known) {
+            "当前体力：$curStaminaStr · 限时药 ${inv.limitedTotal} 个 · 普通小药 ${inv.normalSmallCount} 个"
+        } else {
+            "尚未捕获背包库存（进游戏登录后自动读取，可先手填上限）"
+        }
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+        }
+
+        val noticeTv = TextView(this).apply {
+            text = "Beta 测试功能：基于协议监听 + PixelCopy 局部像素传感器。\n$bagHint"
+            setTextColor(Color.parseColor("#93C5FD"))
+            textSize = 11.5f
+            setPadding(0, 0, 0, dp(8))
+        }
+        container.addView(noticeTv)
+
+        val modeLabels = listOf(
+            "活动自动推关 (Easy → Normal → Hard)",
+            "爬塔自动推关 (1~50 层)",
+            "重复刷关 (按药水预算刷完)"
+        )
+        val modeSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, modeLabels)
+        }
+        container.addView(modeSpinner)
+
+        val rowPots = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        val etLimited = EditText(this).apply {
+            hint = if (inv.known) "限时药 (≤${inv.limitedTotal})" else "限时药上限"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText("0")
+            textSize = 12.5f
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
+        }
+        val etNormal = EditText(this).apply {
+            hint = if (inv.known) "普通药 (≤${inv.normalSmallCount})" else "普通药上限"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText("0")
+            textSize = 12.5f
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        rowPots.addView(etLimited)
+        rowPots.addView(etNormal)
+        container.addView(rowPots)
+
+        val rowDefeat = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4) }
+        }
+        val cbRetry = CheckBox(this).apply {
+            text = "战败自动再战"
+            isChecked = false
+            textSize = 12f
+        }
+        val etMaxDefeats = EditText(this).apply {
+            hint = "连败上限"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText("3")
+            textSize = 12.5f
+            layoutParams = LinearLayout.LayoutParams(dp(96), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(12)
+            }
+        }
+        rowDefeat.addView(cbRetry)
+        rowDefeat.addView(etMaxDefeats)
+        container.addView(rowDefeat)
+
+        val hintTv = TextView(this).apply {
+            text = "提示：请先在游戏内进入对应界面（活动选关 / 爬塔列表 / 战斗准备或结算页）再启动；运行期间底部会保留红色「停止」浮条。"
+            setTextColor(Color.parseColor("#94A3B8"))
+            textSize = 10.5f
+            setPadding(0, dp(6), 0, 0)
+        }
+        container.addView(hintTv)
+
+        val scroll = ScrollView(this).apply { addView(container) }
+
+        AlertDialog.Builder(this)
+            .setTitle("自动战斗（Beta）")
+            .setView(scroll)
+            .setPositiveButton("开始运行 (Beta)") { _, _ ->
+                val rawLim = etLimited.text?.toString()?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+                val rawNor = etNormal.text?.toString()?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+                val maxLim = if (inv.known) rawLim.coerceAtMost(inv.limitedTotal) else rawLim
+                val maxNor = if (inv.known) rawNor.coerceAtMost(inv.normalSmallCount) else rawNor
+                val maxDefeats = (etMaxDefeats.text?.toString()?.toIntOrNull() ?: 3).coerceAtLeast(1)
+                val opts = AutoBattleRunner.RunOptions(
+                    retryOnDefeat = cbRetry.isChecked,
+                    maxConsecutiveDefeats = maxDefeats,
+                    autoUseStamina = maxLim > 0 || maxNor > 0,
+                    maxLimitedPots = maxLim,
+                    maxNormalPots = maxNor
+                )
+                when (modeSpinner.selectedItemPosition) {
+                    0 -> autoBattleRunner.startActivityPush(opts)
+                    1 -> autoBattleRunner.startTowerPush(opts)
+                    2 -> autoBattleRunner.startRepeatBattle(opts)
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
     private fun startNetSpeedSampler() {
         mainHandler.removeCallbacks(netSpeedRunnable)
         if (!prefs.showNetSpeedOverlay) {
@@ -1249,6 +1688,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (::autoBattleRunner.isInitialized) {
+            autoBattleRunner.stop("应用退出")
+        }
+        if (::stageSlotOcr.isInitialized) {
+            stageSlotOcr.close()
+        }
         stopNetSpeedSampler()
         cancelAutoDisconnect()
         mainHandler.removeCallbacks(fadeFabRunnable)

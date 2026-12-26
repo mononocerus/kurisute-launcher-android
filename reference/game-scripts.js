@@ -66,7 +66,8 @@ function buildPerfOptimizerSource(perfCfg) {
           if (entry.canceled) return;
           const cap = currentTargetFps();
           if (cap > 0) {
-            const minInterval = (1000 / cap) - 2.2;
+            const tol = cap >= 90 ? 0.6 : 1.8;
+            const minInterval = (1000 / cap) - tol;
             if (lastFrameTime > 0 && (ts - lastFrameTime) < minInterval) {
               entry.nativeId = origRAF(step);
               return;
@@ -198,7 +199,7 @@ function buildBorderlessSource(initialEnabled) {
             overflow: hidden !important;
             background: #0d0f14 !important;
           }
-          body > *:not(.crystal-game-ancestor):not(#__crystal-trans-overlay):not(#__crystal-game-toast) {
+          body > *:not(.crystal-game-ancestor):not(#__crystal-trans-overlay):not(#__crystal-game-toast):not(#__crystal-tower-helper):not(#__crystal-quest-helper):not(#__crystal-gacha-modal) {
             display: none !important;
             visibility: hidden !important;
           }
@@ -332,12 +333,93 @@ const GAME_IFRAME_FIT_SOURCE = `
 })();
 `;
 
+// 4. Read-only lossless binary observer for game Protobuf responses (MsgId 101/3035/3055/3039/3053)
+const GAME_PROTO_OBSERVER_SOURCE = `
+(function () {
+  try {
+    const host = location.hostname || '';
+    if (host !== 'games.mofushippo.com' && !host.endsWith('.cloudfront.net')) return;
+    if (window.__crystalProtoObserverInstalled) return;
+    window.__crystalProtoObserverInstalled = true;
+
+    const WATCH_IDS = { 101: 1, 1020: 1, 1024: 1, 1025: 1, 1026: 1, 1046: 1, 1068: 1, 3035: 1, 3055: 1, 3039: 1, 3053: 1 };
+    function readMsgId(u8) {
+      if (!u8 || u8.length < 2 || u8[0] !== 8) return 0;
+      let r = 0, s = 0, i = 1;
+      while (i < u8.length && i < 8) {
+        const b = u8[i++];
+        r |= (b & 127) << s;
+        if (!(b & 128)) return r;
+        s += 7;
+      }
+      return 0;
+    }
+    function toBase64(u8) {
+      let bin = '';
+      const chunk = 8192;
+      for (let i = 0; i < u8.length; i += chunk) {
+        bin += String.fromCharCode.apply(null, u8.subarray(i, i + chunk));
+      }
+      return btoa(bin);
+    }
+    function emitIfWatched(buf) {
+      try {
+        const u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+        const msgId = readMsgId(u8);
+        if (!WATCH_IDS[msgId]) return;
+        console.info('__CRYSTAL_PROTO__:' + JSON.stringify({ msgId, len: u8.length, b64: toBase64(u8) }));
+      } catch (_) {}
+    }
+
+    const origOpen = XMLHttpRequest.prototype.open;
+    const origSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.open = function (method, url) {
+      this.__crystalUrl = typeof url === 'string' ? url : String(url || '');
+      return origOpen.apply(this, arguments);
+    };
+    XMLHttpRequest.prototype.send = function () {
+      if (this.__crystalUrl && this.__crystalUrl.indexOf('games.mofushippo.com/game') !== -1) {
+        this.addEventListener('load', function () {
+          try {
+            if (this.response instanceof ArrayBuffer) {
+              emitIfWatched(this.response);
+            } else if (typeof this.responseText === 'string' && this.responseText.length > 0) {
+              const u8 = new Uint8Array(this.responseText.length);
+              for (let i = 0; i < this.responseText.length; i++) u8[i] = this.responseText.charCodeAt(i) & 0xff;
+              emitIfWatched(u8);
+            }
+          } catch (_) {}
+        });
+      }
+      return origSend.apply(this, arguments);
+    };
+
+    if (typeof window.fetch === 'function') {
+      const origFetch = window.fetch.bind(window);
+      window.fetch = function (input, init) {
+        const url = typeof input === 'string' ? input : (input && input.url) || '';
+        const p = origFetch(input, init);
+        if (url.indexOf('games.mofushippo.com/game') !== -1) {
+          p.then((resp) => {
+            try {
+              resp.clone().arrayBuffer().then(emitIfWatched).catch(() => {});
+            } catch (_) {}
+          }).catch(() => {});
+        }
+        return p;
+      };
+    }
+  } catch (e) {}
+})();
+`;
+
 function buildCombinedInjectSource({ borderlessEnabled, performance }) {
   return [
     buildPerfOptimizerSource(performance || {}),
     ANTI_SUSPEND_SOURCE,
     buildBorderlessSource(borderlessEnabled),
-    GAME_IFRAME_FIT_SOURCE
+    GAME_IFRAME_FIT_SOURCE,
+    GAME_PROTO_OBSERVER_SOURCE
   ].join('\n;\n');
 }
 

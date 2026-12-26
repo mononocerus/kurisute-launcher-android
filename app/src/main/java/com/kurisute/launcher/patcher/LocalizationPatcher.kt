@@ -34,6 +34,7 @@ class LocalizationPatcher(
     private val context: Context,
     private val hotUpdateManager: HotUpdateManager,
     private val proxyPortProvider: () -> Int? = { null },
+    private val onTableReady: (() -> Unit)? = null,
     private val onStatusChanged: (readyCount: Int, activePatchLabel: String?) -> Unit
 ) {
 
@@ -471,6 +472,12 @@ class LocalizationPatcher(
 
             val dt = System.currentTimeMillis() - t0
             Log.i(TAG, "Patched $cacheName in ${dt}ms -> ${cacheFile.length() / 1024}KB")
+            if (kind == "table") {
+                try {
+                    onTableReady?.invoke()
+                } catch (_: Throwable) {
+                }
+            }
             created.complete(cacheFile)
             return cacheFile
         } catch (t: Throwable) {
