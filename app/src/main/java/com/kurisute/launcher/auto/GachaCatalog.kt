@@ -122,11 +122,19 @@ internal class GachaCatalog {
         val translations = mutableMapOf<String, Pair<String, String>>()
         fun language(key: String) = translations.getOrPut(key) {
             val n = key.toByteArray().size
-            val pos = if (n in 1..127) find("\u0000" + n.toChar() + key + "\u0000\u0000") else -1
-            if (pos < 0) "" to "" else {
+            if (n !in 1..127) return@getOrPut "" to ""
+            // A key also occurs in the banner itself, often followed by empty columns.
+            val prefix = "\u0000" + n.toChar() + key + "\u0000\u0000"
+            var pos = find(prefix)
+            while (pos >= 0) {
                 val (zh, next) = GameStateTracker.readU16BeString(bytes, pos + n + 4)
-                zh to GameStateTracker.readU16BeString(bytes, next).first
+                if (zh.isNotBlank()) {
+                    val ja = GameStateTracker.readU16BeString(bytes, next).first
+                    return@getOrPut zh.trim() to ja.ifBlank { zh }.trim()
+                }
+                pos = find(prefix, pos + 2)
             }
+            "" to ""
         }
         val costs = rows(find("\u0000\u000510001\u0000\u000520001"), 15).groupBy { it[1] }
         val marker = find("GachaProb")
@@ -145,7 +153,7 @@ internal class GachaCatalog {
             val ids = row[17].split(',').map { it.trim() }
             val weights = row[18].split(',').map { it.toDoubleOrNull() ?: 0.0 }
             val ups = ids.zip(weights).groupBy { (cid, _) ->
-                chars[cid]?.rarity ?: cid.getOrNull(4)?.digitToIntOrNull()
+                chars[cid]?.rarity ?: cid.getOrNull(4)?.digitToIntOrNull() ?: 1
             }.flatMap { (rarity, pool) ->
                 if (rarity != 3 && rarity != 2) return@flatMap emptyList()
                 val sum = pool.sumOf { it.second }

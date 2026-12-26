@@ -10,7 +10,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-internal fun MainActivity.showGachaDialog(catalog: GachaCatalog, zh: Boolean) {
+internal fun MainActivity.showGachaDialog(catalog: GachaCatalog, chinese: Boolean) {
     val ctx = this
     val banners = catalog.available(System.currentTimeMillis())
     if (banners.isEmpty()) {
@@ -21,11 +21,11 @@ internal fun MainActivity.showGachaDialog(catalog: GachaCatalog, zh: Boolean) {
     fun number(v: Double) = String.format(Locale.ROOT, "%.2f", v)
     fun pct(v: Double) = number(v * 100) + "%"
     fun title(b: Banner): String {
-        val name = if (b.permanent) "常驻招募" else if (zh) b.zh else b.ja.ifBlank { b.zh }
+        val name = if (b.permanent) "常驻招募" else if (chinese) b.zh else b.ja.ifBlank { b.zh }
         val kind = when { b.ticket -> "招募券"; b.paid -> "有偿"; else -> "普通" }
         return "$name · $kind"
     }
-    fun Featured.label() = if (zh) this.zh else ja
+    fun Featured.label() = if (chinese) this.zh else ja
     fun column() = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
     val root = column().apply {
         setBackgroundColor(Color.rgb(13, 22, 37))
@@ -72,7 +72,7 @@ internal fun MainActivity.showGachaDialog(catalog: GachaCatalog, zh: Boolean) {
         card().text = buildString {
             appendLine("概率与期望   ·   任意 ★3 平均 ${number(1 / b.three)} 抽")
             for (u in b.ups) {
-                val job = u.job?.let { GameStateTracker.getJobLabel(it, zh) }.orEmpty()
+                val job = u.job?.let { GameStateTracker.getJobLabel(it, chinese) }.orEmpty()
                 appendLine("★${u.rarity} UP  ${u.label()}  $job  ${pct(u.rate)}")
             }
             if (top.isNotEmpty()) {
