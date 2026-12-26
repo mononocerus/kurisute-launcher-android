@@ -178,4 +178,71 @@ class GameStateTrackerTest {
         val c4 = GameStateTracker.parseChallengeCondition("4,0")
         assertEquals("不使用必杀技通关", GameStateTracker.formatConditionText(c4, true))
     }
+
+    @Test
+    fun parseActivityMsg97_structuralDecodeHandlesExtraFieldsAndDedup() {
+        val easyCleared = buildBytes {
+            fieldBytes(it, 1, "5100600".toByteArray(Charsets.ISO_8859_1))
+            fieldVarint(it, 2, 1)
+            fieldVarint(it, 3, 999) // extra field pushes sub-message > 11 bytes
+            fieldBytes(it, 4, "extra".toByteArray(Charsets.ISO_8859_1))
+        }
+        val easyDuplicateUncleared = buildBytes {
+            fieldBytes(it, 1, "5100600".toByteArray(Charsets.ISO_8859_1))
+            fieldVarint(it, 5, 42)
+        }
+        val hardUncleared = buildBytes {
+            fieldBytes(it, 1, "5300619".toByteArray(Charsets.ISO_8859_1))
+            fieldVarint(it, 3, 1234)
+        }
+        val msg97 = buildBytes {
+            fieldBytes(it, 3, easyCleared)
+            fieldBytes(it, 3, easyDuplicateUncleared)
+            fieldBytes(it, 3, hardUncleared)
+        }
+
+        val prog = GameStateTracker.parseActivityMsg97(msg97)
+        assertNotNull(prog)
+        prog!!
+        assertEquals("006", prog.actCode)
+        assertEquals(1, prog.easy.total)
+        assertEquals(1, prog.easy.cleared)
+        assertTrue(prog.easy.allCleared)
+        assertEquals(1, prog.hard.total)
+        assertEquals(0, prog.hard.cleared)
+        assertEquals("5300619", prog.hard.nextStage?.id)
+    }
+
+    @Test
+    fun parseTowerProgressMsg3090_structuralDecodeHandles88002xxAndNestedBits() {
+        val normalFloor = buildBytes {
+            fieldBytes(it, 1, "8800100".toByteArray(Charsets.ISO_8859_1))
+            fieldVarint(it, 3, 1)
+        }
+        val nestedBitsWrap = buildBytes {
+            fieldBytes(it, 1, byteArrayOf(1, 0, 1, 1, 0))
+        }
+        val bossV2Floor = buildBytes {
+            fieldBytes(it, 1, "8800204".toByteArray(Charsets.ISO_8859_1))
+            fieldVarint(it, 2, 3)
+            fieldVarint(it, 3, 1)
+            fieldBytes(it, 50, nestedBitsWrap)
+        }
+        val msg3090 = buildBytes {
+            fieldBytes(it, 1, normalFloor)
+            fieldBytes(it, 1, bossV2Floor)
+        }
+
+        val tracker = GameStateTracker()
+        tracker.onProtoPacket(3090, msg3090)
+        assertEquals(listOf(3090), tracker.getCapturedMsgIds())
+        assertEquals(2, tracker.towerClearedCount)
+
+        val (_, stars) = GameStateTracker.parseTowerProgressMsg3090(msg3090)
+        val boss = stars["8800204"]
+        assertNotNull(boss)
+        boss!!
+        assertEquals(3, boss.starCount)
+        assertEquals(listOf(true, false, true, true, false), boss.bits)
+    }
 }

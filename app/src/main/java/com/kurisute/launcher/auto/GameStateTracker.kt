@@ -130,7 +130,9 @@ class GameStateTracker {
     data class TowerAdvicePayload(
         val ownedCount: Int,
         val floors: List<TowerFloorAdvice>,
-        val tableLoaded: Boolean
+        val tableLoaded: Boolean,
+        val towerProgressCaptured: Boolean = false,
+        val towerClearedCount: Int? = null
     )
 
     companion object {
@@ -159,11 +161,13 @@ class GameStateTracker {
         )
 
         private val ACT_STAGE_RE = Regex("\u001a[\u0009\u000b]\n\u0007(\\d{7})(\u0010\u0001)?")
+        private val ACT_STAGE_FULL_RE = Regex("^(51|52|53|96)\\d{5}$")
         private val ACT_STAGE_ID_RE = Regex("(51|52|53|96)\\d{5}")
         private val ANY_STAGE_ID_RE = Regex("(51|52|53|88|96)\\d{5}")
         private val TOWER_STAGE_ID_RE = Regex("880\\d{4}")
+        private val TOWER_STAGE_FULL_RE = Regex("^880\\d{4}$")
         private val TOWER_PROGRESS_RE = Regex(
-            "\n\u0007(88001\\d\\d)(?:\u0010([\u0000-\u0005]))?\u0018\u0001(?:.{0,4}\u0005([\u0000\u0001]{5}))?",
+            "\n\u0007(880\\d{4})(?:\u0010([\u0000-\u0005]))?\u0018\u0001(?:.{0,4}\u0005([\u0000\u0001]{5}))?",
             setOf(RegexOption.DOT_MATCHES_ALL)
         )
         private val STAMINA_ITEM_RE = Regex("^241[12]\\d{4}$")
@@ -177,7 +181,7 @@ class GameStateTracker {
         private val ROLE_RE = Regex("CTitleName(6\\d{5})\u0000\u0004(6\\d{3})\u0000\u0001([1-5])\u0000\u0001\\d\u0000\u0002\\d{2}\u0000\u0001([1-9])\u0000")
         private val TOWER_VER_RE = Regex("Tower_v(\\d+)")
         private val TOWER_BOSS_PRIMARY_RE = Regex(
-            "\u0007(88001\\d\\d)\u0000(?:[^\u0000]*\u0000){10,18}\u000fBattle_TOWER_01\u0000\nBosspass01\u0000.([^\u0000]+)",
+            "\u0007(880\\d{4})\u0000(?:[^\u0000]*\u0000){10,18}\u000fBattle_TOWER_01\u0000\nBosspass01\u0000.([^\u0000]+)",
             setOf(RegexOption.DOT_MATCHES_ALL)
         )
         private val TOWER_BOSS_FALLBACK_RE = Regex(
@@ -290,14 +294,112 @@ class GameStateTracker {
             )
         }
 
+        private fun isFiveStarBits(buf: ByteArray?): Boolean {
+            if (buf == null || buf.size != 5) return false
+            for (b in buf) {
+                val v = b.toInt() and 0xFF
+                if (v != 0 && v != 1) return false
+            }
+            return true
+        }
+
+        private fun findFiveStarBits(fields: List<ProtoField>, depth: Int = 0): List<Boolean>? {
+            if (depth > 2) return null
+            for (f in fields) {
+                if (f.wt == 2 && isFiveStarBits(f.buf)) {
+                    return f.buf!!.map { (it.toInt() and 0xFF) == 1 }
+                }
+            }
+            for (f in fields) {
+                val sub = f.buf ?: continue
+                if (f.wt == 2 && sub.size in 5..32) {
+                    val nested = findFiveStarBits(decodeProtoFields(sub), depth + 1)
+                    if (nested != null) return nested
+                }
+            }
+            return null
+        }
+
+        private fun extractActivityStagesProto(
+            bytes: ByteArray,
+            depth: Int = 0,
+            out: MutableMap<String, Boolean>
+        ) {
+            if (bytes.size < 9 || depth > 6) return
+            val fields = decodeProtoFields(bytes)
+            if (fields.isEmpty()) return
+
+            var stageId: String? = null
+            var cleared = false
+            val subs = ArrayList<ByteArray>()
+            for (f in fields) {
+                if (f.fn == 1 && f.wt == 2 && f.buf != null && f.buf.size == 7) {
+                    val s = String(f.buf, Charsets.ISO_8859_1)
+                    if (ACT_STAGE_FULL_RE.matches(s)) stageId = s
+                } else if (f.fn == 2 && f.wt == 0 && f.valLong == 1L) {
+                    cleared = true
+                } else if (f.wt == 2 && f.buf != null && f.buf.size >= 9) {
+                    subs.add(f.buf)
+                }
+            }
+            if (stageId != null) {
+                out[stageId] = (out[stageId] == true) || cleared
+            } else {
+                for (sub in subs) extractActivityStagesProto(sub, depth + 1, out)
+            }
+        }
+
+        private fun extractTowerProgressProto(
+            bytes: ByteArray,
+            depth: Int = 0,
+            idsOut: MutableSet<String>,
+            starsOut: MutableMap<String, FloorStarProgress>
+        ) {
+            if (bytes.size < 9 || depth > 6) return
+            val fields = decodeProtoFields(bytes)
+            if (fields.isEmpty()) return
+
+            var stageId: String? = null
+            var starCount: Int? = null
+            val subs = ArrayList<ByteArray>()
+            for (f in fields) {
+                if (f.fn == 1 && f.wt == 2 && f.buf != null && f.buf.size == 7) {
+                    val s = String(f.buf, Charsets.ISO_8859_1)
+                    if (TOWER_STAGE_FULL_RE.matches(s)) stageId = s
+                } else if (f.fn == 2 && f.wt == 0 && f.valLong in 0L..5L) {
+                    starCount = f.valLong.toInt()
+                } else if (f.wt == 2 && f.buf != null && f.buf.size >= 9) {
+                    subs.add(f.buf)
+                }
+            }
+            if (stageId != null) {
+                idsOut.add(stageId)
+                val bits = findFiveStarBits(fields)
+                if (starCount != null || bits != null) {
+                    val prev = starsOut[stageId]
+                    val resolvedStars = starCount ?: bits?.count { it } ?: prev?.starCount ?: 0
+                    val resolvedBits = bits ?: prev?.bits
+                    starsOut[stageId] = FloorStarProgress(starCount = resolvedStars, bits = resolvedBits)
+                }
+            } else {
+                for (sub in subs) extractTowerProgressProto(sub, depth + 1, idsOut, starsOut)
+            }
+        }
+
         fun parseActivityMsg97(bytes: ByteArray): ActivityProgress? {
             if (bytes.isEmpty()) return null
-            val latin1 = String(bytes, Charsets.ISO_8859_1)
-            val stages = ArrayList<ActivityStage>()
-            for (m in ACT_STAGE_RE.findAll(latin1)) {
-                stages.add(ActivityStage(id = m.groupValues[1], cleared = m.groupValues[2].isNotEmpty()))
+            val dedup = LinkedHashMap<String, Boolean>()
+            extractActivityStagesProto(bytes, depth = 0, out = dedup)
+            if (dedup.isEmpty()) {
+                val latin1 = String(bytes, Charsets.ISO_8859_1)
+                for (m in ACT_STAGE_RE.findAll(latin1)) {
+                    val id = m.groupValues[1]
+                    val cleared = m.groupValues[2].isNotEmpty()
+                    dedup[id] = (dedup[id] == true) || cleared
+                }
             }
-            if (stages.isEmpty()) return null
+            if (dedup.isEmpty()) return null
+            val stages = dedup.entries.map { ActivityStage(id = it.key, cleared = it.value) }
 
             val byAct = LinkedHashMap<String, MutableList<ActivityStage>>()
             for (st in stages) {
@@ -402,12 +504,14 @@ class GameStateTracker {
         }
 
         fun parseTowerProgressMsg3090(bytes: ByteArray): Pair<Int, Map<String, FloorStarProgress>> {
-            val latin1 = String(bytes, Charsets.ISO_8859_1)
             val distinctIds = HashSet<String>()
+            val stars = LinkedHashMap<String, FloorStarProgress>()
+            extractTowerProgressProto(bytes, depth = 0, idsOut = distinctIds, starsOut = stars)
+
+            val latin1 = String(bytes, Charsets.ISO_8859_1)
             for (m in TOWER_STAGE_ID_RE.findAll(latin1)) {
                 distinctIds.add(m.value)
             }
-            val stars = LinkedHashMap<String, FloorStarProgress>()
             for (m in TOWER_PROGRESS_RE.findAll(latin1)) {
                 val stageId = m.groupValues[1]
                 val starCount = if (m.groupValues[2].isNotEmpty()) m.groupValues[2][0].code else 0
@@ -417,7 +521,13 @@ class GameStateTracker {
                 } else {
                     null
                 }
-                stars[stageId] = FloorStarProgress(starCount = starCount, bits = bits)
+                val prev = stars[stageId]
+                if (prev == null || (prev.bits == null && bits != null) || starCount > prev.starCount) {
+                    stars[stageId] = FloorStarProgress(
+                        starCount = maxOf(starCount, prev?.starCount ?: 0),
+                        bits = bits ?: prev?.bits
+                    )
+                }
             }
             return distinctIds.size to stars
         }
@@ -536,21 +646,27 @@ class GameStateTracker {
 
     private val ownedChars = ConcurrentHashMap<String, OwnedCharSnapshot>()
     private val floorStars = ConcurrentHashMap<String, FloorStarProgress>()
+    private val capturedMsgIds = ConcurrentHashMap.newKeySet<Int>()
 
     @Volatile private var charsMeta: Map<String, CharMeta> = emptyMap()
     @Volatile private var bossFloors: Map<Int, BossFloorMeta> = emptyMap()
     @Volatile private var stageCosts: Map<String, StageCostMeta> = emptyMap()
     @Volatile private var lastLoadedTableKey: String = ""
 
+    fun getCapturedMsgIds(): List<Int> = capturedMsgIds.sorted()
+
     fun onProtoPacket(msgId: Int, bytes: ByteArray) {
         if (bytes.isEmpty()) return
+        capturedMsgIds.add(msgId)
         when (msgId) {
             97 -> {
                 parseActivityMsg97(bytes)?.let { activityProgress = it }
             }
             3090 -> {
                 val (cleared, stars) = parseTowerProgressMsg3090(bytes)
-                towerClearedCount = cleared
+                if (towerClearedCount == null || cleared > 0 || stars.isNotEmpty()) {
+                    towerClearedCount = cleared
+                }
                 for ((k, v) in stars) floorStars[k] = v
             }
             3039, 3053 -> {
@@ -845,7 +961,9 @@ class GameStateTracker {
         return TowerAdvicePayload(
             ownedCount = ownedList.size,
             floors = floorAdviceList,
-            tableLoaded = isTableLoaded()
+            tableLoaded = isTableLoaded(),
+            towerProgressCaptured = towerClearedCount != null || floorStars.isNotEmpty(),
+            towerClearedCount = towerClearedCount
         )
     }
 }

@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.net.TrafficStats
 import android.net.http.SslError
@@ -129,7 +131,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnAppUpdateBanner: TextView
     private lateinit var tvFooterInfo: TextView
 
-    private var appVersionName: String = "1.3.0"
+    private var appVersionName: String = "1.3.1"
     private var latestDownloadUrl: String? = null
     private var isCheckingUpdate = false
     private var autoDisconnectScheduled = false
@@ -177,9 +179,9 @@ class MainActivity : AppCompatActivity() {
         prefs = LauncherPrefs(this)
         hotUpdateManager = HotUpdateManager(this)
         appVersionName = try {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.3.0"
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.3.1"
         } catch (_: Exception) {
-            "1.3.0"
+            "1.3.1"
         }
         gameStateTracker = GameStateTracker()
         stageSlotOcr = StageSlotOcr()
@@ -1342,6 +1344,29 @@ class MainActivity : AppCompatActivity() {
                 setPadding(dp(16), dp(8), dp(16), dp(8))
             }
 
+            val syncBanner = TextView(this@MainActivity).apply {
+                val progText = if (payload.towerProgressCaptured) {
+                    "爬塔进度：已同步（已通 ${payload.towerClearedCount ?: 0}/50 层）"
+                } else {
+                    "爬塔进度：未同步（请先在游戏内点开一次「爬塔」界面刷新进度）"
+                }
+                text = "自有角色 ${payload.ownedCount} 名  ·  $progText"
+                setTextColor(
+                    Color.parseColor(if (payload.towerProgressCaptured) "#86EFAC" else "#FCD34D")
+                )
+                textSize = 11f
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                background = makeDialogCardDrawable(
+                    fillHex = if (payload.towerProgressCaptured) "#162A22" else "#2A2212",
+                    strokeHex = if (payload.towerProgressCaptured) "#24543D" else "#6B4E16"
+                )
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+            }
+            container.addView(syncBanner)
+
             val spinnerLabels = payload.floors.map { f ->
                 val tag = if (f.hasJobLimit) " · 限:${f.requiredJobNames.joinToString("/")}" else ""
                 "第 ${f.floor} 层 (${f.starsEarned}/${f.totalStars}★$tag)"
@@ -1490,6 +1515,36 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun makeDialogCardDrawable(fillHex: String = "#141B29", strokeHex: String = "#26324A"): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(8).toFloat()
+            setColor(Color.parseColor(fillHex))
+            setStroke(dp(1), Color.parseColor(strokeHex))
+        }
+    }
+
+    private fun makeDialogCard(title: String? = null): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = makeDialogCardDrawable()
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+            if (!title.isNullOrEmpty()) {
+                addView(TextView(this@MainActivity).apply {
+                    text = title
+                    setTextColor(Color.parseColor("#93C5FD"))
+                    textSize = 11.5f
+                    setTypeface(null, Typeface.BOLD)
+                    setPadding(0, 0, 0, dp(6))
+                })
+            }
+        }
+    }
+
     private fun showAutoBattleDialog() {
         if (autoBattleRunner.isRunning()) {
             AlertDialog.Builder(this)
@@ -1504,26 +1559,66 @@ class MainActivity : AppCompatActivity() {
         }
 
         val inv = gameStateTracker.getStaminaInventory()
-        val curStaminaStr = inv.currentStamina?.toString() ?: "未知"
-        val bagHint = if (inv.known) {
-            "当前体力：$curStaminaStr · 限时药 ${inv.limitedTotal} 个 · 普通小药 ${inv.normalSmallCount} 个"
-        } else {
-            "尚未捕获背包库存（进游戏登录后自动读取，可先手填上限）"
-        }
+        val actProg = gameStateTracker.activityProgress
+        val towerCleared = gameStateTracker.towerClearedCount
+        val capturedIds = gameStateTracker.getCapturedMsgIds()
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(8), dp(16), dp(8))
+            setPadding(dp(14), dp(8), dp(14), dp(6))
         }
 
-        val noticeTv = TextView(this).apply {
-            text = "Beta 测试功能：基于协议监听 + PixelCopy 局部像素传感器。\n$bagHint"
-            setTextColor(Color.parseColor("#93C5FD"))
+        // Card 1: Live Status
+        val statusCard = makeDialogCard("实时状态")
+        val staminaLine = if (inv.known) {
+            "体力：${inv.currentStamina ?: "未知"}   ·   限时药 ${inv.limitedTotal} 个   ·   普通药 ${inv.normalSmallCount} 个"
+        } else {
+            "体力/药水：未同步（登录后自动读取，可先手填上限）"
+        }
+        statusCard.addView(TextView(this).apply {
+            text = staminaLine
+            setTextColor(Color.parseColor(if (inv.known) "#E2E8F0" else "#FCD34D"))
             textSize = 11.5f
-            setPadding(0, 0, 0, dp(8))
-        }
-        container.addView(noticeTv)
+            setPadding(0, 0, 0, dp(3))
+        })
 
+        val actLine = if (actProg != null) {
+            "活动进度：E${actProg.actCode}  Easy ${actProg.easy.cleared}/${actProg.easy.total} · Normal ${actProg.normal.cleared}/${actProg.normal.total} · Hard ${actProg.hard.cleared}/${actProg.hard.total}"
+        } else {
+            "活动进度：未同步（请先点开一次活动选关界面）"
+        }
+        statusCard.addView(TextView(this).apply {
+            text = actLine
+            setTextColor(Color.parseColor(if (actProg != null) "#86EFAC" else "#FCD34D"))
+            textSize = 11f
+            setPadding(0, 0, 0, dp(3))
+        })
+
+        val towerLine = if (towerCleared != null) {
+            "爬塔进度：已通 $towerCleared/50 层"
+        } else {
+            "爬塔进度：未同步（请先点开一次爬塔界面）"
+        }
+        statusCard.addView(TextView(this).apply {
+            text = towerLine
+            setTextColor(Color.parseColor(if (towerCleared != null) "#86EFAC" else "#FCD34D"))
+            textSize = 11f
+            setPadding(0, 0, 0, dp(4))
+        })
+
+        statusCard.addView(TextView(this).apply {
+            text = if (capturedIds.isNotEmpty()) {
+                "已捕获协议：${capturedIds.joinToString(", ")}"
+            } else {
+                "已捕获协议：等待游戏协议…"
+            }
+            setTextColor(Color.parseColor("#64748B"))
+            textSize = 10f
+        })
+        container.addView(statusCard)
+
+        // Card 2: Mode Selector
+        val modeCard = makeDialogCard("选择自动模式")
         val modeLabels = listOf(
             "活动自动推关 (Easy → Normal → Hard)",
             "爬塔自动推关 (1~50 层)",
@@ -1532,36 +1627,88 @@ class MainActivity : AppCompatActivity() {
         val modeSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, modeLabels)
         }
-        container.addView(modeSpinner)
+        modeCard.addView(modeSpinner)
+        container.addView(modeCard)
 
+        // Card 3: Stamina Potion Budget (explicit labels above both inputs)
+        val potCard = makeDialogCard("自动吃体力药上限（0 = 不吃药）")
         val rowPots = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
+            )
         }
-        val etLimited = EditText(this).apply {
-            hint = if (inv.known) "限时药 (≤${inv.limitedTotal})" else "限时药上限"
-            inputType = InputType.TYPE_CLASS_NUMBER
-            setText("0")
-            textSize = 12.5f
+
+        val colLimited = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(6)
+                marginEnd = dp(8)
             }
         }
-        val etNormal = EditText(this).apply {
-            hint = if (inv.known) "普通药 (≤${inv.normalSmallCount})" else "普通药上限"
+        colLimited.addView(TextView(this).apply {
+            text = if (inv.known) "限时体力药（库存 ${inv.limitedTotal}）" else "限时体力药"
+            setTextColor(Color.parseColor("#FDE68A"))
+            textSize = 11f
+            setPadding(dp(2), 0, 0, dp(2))
+        })
+        val etLimited = EditText(this).apply {
+            hint = "最多使用数量"
             inputType = InputType.TYPE_CLASS_NUMBER
             setText("0")
-            textSize = 12.5f
+            setTextColor(Color.parseColor("#F8FAFC"))
+            setHintTextColor(Color.parseColor("#64748B"))
+            textSize = 13f
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            background = makeDialogCardDrawable(fillHex = "#0B101B", strokeHex = "#334155")
+        }
+        colLimited.addView(etLimited)
+
+        val colNormal = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        rowPots.addView(etLimited)
-        rowPots.addView(etNormal)
-        container.addView(rowPots)
+        colNormal.addView(TextView(this).apply {
+            text = if (inv.known) "普通体力药（库存 ${inv.normalSmallCount}）" else "普通体力药"
+            setTextColor(Color.parseColor("#BFDBFE"))
+            textSize = 11f
+            setPadding(dp(2), 0, 0, dp(2))
+        })
+        val etNormal = EditText(this).apply {
+            hint = "最多使用数量"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText("0")
+            setTextColor(Color.parseColor("#F8FAFC"))
+            setHintTextColor(Color.parseColor("#64748B"))
+            textSize = 13f
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            background = makeDialogCardDrawable(fillHex = "#0B101B", strokeHex = "#334155")
+        }
+        colNormal.addView(etNormal)
 
-        val rowDefeat = LinearLayout(this).apply {
+        rowPots.addView(colLimited)
+        rowPots.addView(colNormal)
+        potCard.addView(rowPots)
+
+        potCard.addView(TextView(this).apply {
+            text = "优先消耗最快过期的限时药，自动防 999 体力溢出，绝不触碰钻石。"
+            setTextColor(Color.parseColor("#94A3B8"))
+            textSize = 10f
+            setPadding(0, dp(6), 0, 0)
+        })
+        container.addView(potCard)
+
+        // Card 4: Defeat Handling
+        val defeatCard = makeDialogCard("战败处理")
+        val cbRetry = CheckBox(this).apply {
+            text = "战败后自动点击「再战」"
+            isChecked = false
+            setTextColor(Color.parseColor("#E2E8F0"))
+            textSize = 12f
+        }
+        defeatCard.addView(cbRetry)
+
+        val rowDefeatLimit = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
@@ -1569,29 +1716,34 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(4) }
         }
-        val cbRetry = CheckBox(this).apply {
-            text = "战败自动再战"
-            isChecked = false
-            textSize = 12f
-        }
+        rowDefeatLimit.addView(TextView(this).apply {
+            text = "连续战败停止上限（次）："
+            setTextColor(Color.parseColor("#CBD5E1"))
+            textSize = 11.5f
+        })
         val etMaxDefeats = EditText(this).apply {
-            hint = "连败上限"
+            hint = "3"
             inputType = InputType.TYPE_CLASS_NUMBER
             setText("3")
-            textSize = 12.5f
-            layoutParams = LinearLayout.LayoutParams(dp(96), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                marginStart = dp(12)
+            setTextColor(Color.parseColor("#F8FAFC"))
+            setHintTextColor(Color.parseColor("#64748B"))
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            background = makeDialogCardDrawable(fillHex = "#0B101B", strokeHex = "#334155")
+            layoutParams = LinearLayout.LayoutParams(dp(64), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(6)
             }
         }
-        rowDefeat.addView(cbRetry)
-        rowDefeat.addView(etMaxDefeats)
-        container.addView(rowDefeat)
+        rowDefeatLimit.addView(etMaxDefeats)
+        defeatCard.addView(rowDefeatLimit)
+        container.addView(defeatCard)
 
         val hintTv = TextView(this).apply {
-            text = "提示：请先在游戏内进入对应界面（活动选关 / 爬塔列表 / 战斗准备或结算页）再启动；运行期间底部会保留红色「停止」浮条。"
+            text = "请先在游戏内进入对应界面（活动选关 / 爬塔列表 / 战斗准备或结算页）再启动；运行期间底部会保留红色「停止」浮条。"
             setTextColor(Color.parseColor("#94A3B8"))
-            textSize = 10.5f
-            setPadding(0, dp(6), 0, 0)
+            textSize = 10f
+            setPadding(dp(2), 0, dp(2), dp(2))
         }
         container.addView(hintTv)
 

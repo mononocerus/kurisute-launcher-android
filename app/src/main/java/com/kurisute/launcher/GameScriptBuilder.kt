@@ -57,6 +57,12 @@ object GameScriptBuilder {
     window.addEventListener('message', function (ev) {
       var d = ev && ev.data;
       if (!d || !d.__kurisute) return;
+      if (d.type === 'proto') {
+        if (window === window.top && window.__KurisuteBridge && typeof window.__KurisuteBridge.onProto === 'function') {
+          try { window.__KurisuteBridge.onProto(Number(d.msgId) || 0, String(d.b64 || '')); } catch (_) {}
+        }
+        return;
+      }
       if (d.type === 'perf' && typeof window.__crystalUpdatePerf === 'function') {
         window.__crystalUpdatePerf({ fgFps: d.fgFps });
       }
@@ -482,6 +488,8 @@ object GameScriptBuilder {
             var b64 = u8ToBase64(u8);
             if (window.__KurisuteBridge && typeof window.__KurisuteBridge.onProto === 'function') {
               window.__KurisuteBridge.onProto(msgId, b64);
+            } else if (window.top && window.top !== window) {
+              window.top.postMessage({ __kurisute: true, type: 'proto', msgId: msgId, b64: b64 }, '*');
             } else {
               console.info('$PROTO_CONSOLE_PREFIX' + JSON.stringify({ msgId: msgId, len: u8.length, b64: b64 }));
             }
@@ -495,7 +503,7 @@ object GameScriptBuilder {
           return origOpen.apply(this, arguments);
         };
         XMLHttpRequest.prototype.send = function () {
-          if (this.__crystalUrl && this.__crystalUrl.indexOf('games.mofushippo.com/game') !== -1) {
+          if (this.__crystalUrl && this.__crystalUrl.indexOf('mofushippo.com') !== -1) {
             this.addEventListener('load', function () {
               try {
                 if (this.response instanceof ArrayBuffer) {
@@ -522,7 +530,7 @@ object GameScriptBuilder {
           window.fetch = function (input, init) {
             var url = typeof input === 'string' ? input : (input && input.url) || '';
             var p = origFetch(input, init);
-            if (url.indexOf('games.mofushippo.com/game') !== -1) {
+            if (url.indexOf('mofushippo.com') !== -1) {
               p.then(function (resp) {
                 try {
                   resp.clone().arrayBuffer().then(emitProtoIfWatched).catch(function () {});
