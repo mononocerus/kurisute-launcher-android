@@ -25,7 +25,6 @@ import kotlinx.coroutines.withTimeout
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.coroutines.resume
 import kotlin.math.abs
-import kotlin.math.floor
 import kotlin.math.roundToInt
 
 /**
@@ -64,13 +63,26 @@ class AutoBattleRunner(
         val maxNormalPots: Int = 0
     )
 
-    private class StaminaPolicy(
+    internal class StaminaPolicy(
         val enabled: Boolean,
         val maxLimited: Int,
         val maxNormal: Int,
         var usedLimited: Int = 0,
         var usedNormal: Int = 0
-    )
+    ) {
+        val hasBudget: Boolean
+            get() = enabled && (usedLimited < maxLimited || usedNormal < maxNormal)
+
+        fun shouldRefill(stageId: String, current: Int?, cost: Int?): Boolean =
+            hasBudget && stageId.matches(Regex("^5[123]\\d{5}$")) &&
+                current != null && cost != null && current in 0 until cost
+
+        fun batchSize(current: Int?): Int {
+            if (!hasBudget || current == null || current !in 0..965) return 0
+            val remaining = (maxLimited - usedLimited).toLong() + maxNormal - usedNormal
+            return minOf(remaining, ((995 - current) / 30).toLong()).toInt()
+        }
+    }
 
     private class Waiter(
         val predicate: (String) -> Boolean,
@@ -567,14 +579,7 @@ class AutoBattleRunner(
 
     // ==================== Stamina Refill (999 Cap + No Gems) ====================
 
-    private fun calcDesiredPotsForRepeat(): Int {
-        val sp = staminaPolicy
-        val remBudget = maxOf(0, (sp.maxLimited - sp.usedLimited) + (sp.maxNormal - sp.usedNormal))
-        if (remBudget <= 0) return 0
-        val cur = tracker.getStaminaInventory().currentStamina ?: 0
-        val maxSafe = maxOf(1, floor(maxOf(0, 990 - cur) / 30.0).toInt())
-        return maxOf(1, minOf(remBudget, maxSafe))
-    }
+    private fun calcDesiredPotsForRepeat() = staminaPolicy.batchSize(tracker.currentStamina)
 
     private suspend fun handleStaminaModal(token: Int, desiredPots: Int = 1): Int {
         checkAlive(token)
@@ -585,22 +590,32 @@ class AutoBattleRunner(
             throw IllegalStateException("体力不足（未开启自动吃药），已停止")
         }
 
-        val want = desiredPots.coerceAtLeast(1)
+        if (desiredPots <= 0) {
+            tapNorm(STAMINA_CLOSE)
+            throw IllegalStateException("无可用补药额度，或体力未同步、接近上限")
+        }
+        val want = desiredPots
         var ateThisVisit = 0
         for (step in 0 until want) {
             checkAlive(token)
+            if (step > 0) {
+                waitForVisual(token, ::detectUiAfterCardClick, setOf("STAMINA_MODAL"),
+                    timeoutMs = 5000L, label = "等待下一瓶补药")
+            }
             val inv = tracker.getStaminaInventory()
-            if (inv.currentStamina != null && inv.currentStamina + 30 > 995) {
-                break // Hard 999 stamina overflow guard
+            val stamina = inv.currentStamina
+            if (!inv.known || stamina == null || stamina !in 0..965) {
+                if (ateThisVisit > 0) break
+                throw IllegalStateException("库存或体力未同步，或接近体力上限，未使用药水")
             }
 
             var chosenKind: String? = null
             var slotIdx = -1
-            if (sp.usedLimited < sp.maxLimited && (inv.limitedBatches.isNotEmpty() || !inv.known)) {
+            if (sp.usedLimited < sp.maxLimited && inv.limitedBatches.isNotEmpty()) {
                 chosenKind = "limited"
                 slotIdx = 0
-            } else if (sp.usedNormal < sp.maxNormal && (inv.normalSmallCount > 0 || !inv.known)) {
-                val normalIdx = if (inv.known) inv.limitedBatches.size else 0
+            } else if (sp.usedNormal < sp.maxNormal && inv.normalSmallCount > 0) {
+                val normalIdx = inv.limitedBatches.size
                 if (normalIdx in 0..2) {
                     chosenKind = "normal"
                     slotIdx = normalIdx
@@ -622,7 +637,20 @@ class AutoBattleRunner(
             delay(800L)
             checkAlive(token)
             tapNorm(STAMINA_CONFIRM)
-            delay(1250L)
+            // Never count a tap as a potion or repeat it while the response is in flight.
+            val deadline = SystemClock.elapsedRealtime() + 8000L
+            while (true) {
+                delay(150L)
+                checkAlive(token)
+                val after = tracker.getStaminaInventory()
+                val consumed = if (chosenKind == "limited") after.limitedTotal < inv.limitedTotal
+                    else after.normalSmallCount < inv.normalSmallCount
+                if (consumed) break
+                if (SystemClock.elapsedRealtime() >= deadline) {
+                    throw IllegalStateException("未收到$label 库存减少确认，已暂停以避免重复用药")
+                }
+            }
+            delay(900L)
             checkAlive(token)
 
             if (chosenKind == "limited") sp.usedLimited++ else sp.usedNormal++
@@ -1229,6 +1257,7 @@ class AutoBattleRunner(
                             )
                             if (afterSeal == "STAMINA_MODAL") {
                                 handleStaminaModal(token, desiredPots = calcDesiredPotsForRepeat())
+                                if (stamTry == 5) throw IllegalStateException("补药后仍未进入出击确认")
                                 continue
                             }
                             break
@@ -1294,33 +1323,36 @@ class AutoBattleRunner(
                     val repeatStageId = tracker.currentStageId
                     val curStam = tracker.currentStamina
                     val stageCost = if (repeatStageId.isNotEmpty()) tracker.getStageCostMeta(repeatStageId)?.stamina else null
-                    val likelyShort = curStam != null && stageCost != null && stageCost > 0 && curStam < stageCost
-                    report(formatRepeatStatus("点击再来一遍"))
-
-                    val retried = try {
-                        repeatUntilEvent(
-                            token = token,
-                            actionFn = { tapNorm(RESULT_RETRY) },
-                            predicate = {
-                                it == "msg3039" || it == "stage_prepare" || it == "stage_entered" || it == "stage_start"
-                            },
-                            intervalMs = if (likelyShort) 2000L else 2200L,
-                            maxAttempts = if (likelyShort) 1 else 2,
-                            label = "再来一遍"
-                        )
-                        true
-                    } catch (e: StoppedException) {
-                        throw e
-                    } catch (_: Throwable) {
-                        false
+                    val sp = staminaPolicy
+                    // A short retry may still emit preparation packets without starting a battle.
+                    val refillNow = sp.shouldRefill(repeatStageId, curStam, stageCost)
+                    val retried = if (refillNow) false else {
+                        report(formatRepeatStatus("点击再来一遍"))
+                        try {
+                            repeatUntilEvent(
+                                token = token,
+                                actionFn = { tapNorm(RESULT_RETRY) },
+                                predicate = { it == "stage_entered" || it == "stage_start" || it == "enter_level_" },
+                                intervalMs = 4500L,
+                                maxAttempts = 1,
+                                label = "再来一遍"
+                            )
+                            true
+                        } catch (e: IllegalStateException) {
+                            checkAlive(token)
+                            if (detectSettlementOutcomeUi().first != "WIN_READY") throw e
+                            false
+                        }
                     }
 
                     if (!retried) {
-                        val sp = staminaPolicy
-                        val hasBudget = sp.enabled && (sp.usedLimited < sp.maxLimited || sp.usedNormal < sp.maxNormal)
-                        if (!hasBudget) {
+                        if (!sp.hasBudget) {
                             try { tapNorm(RESULT_EXIT) } catch (_: Throwable) {}
                             stop("体力及自然恢复已全部打完（共胜 $wins 场 · 败 $defeats 场）")
+                            return@launch
+                        }
+                        if (stageCost != null && curStam != null && curStam >= stageCost) {
+                            stop("再战未启动，当前体力充足，未消耗药水（已胜 $wins 场）")
                             return@launch
                         }
                         if (!repeatStageId.matches(Regex("^5[123]\\d{5}$"))) {
@@ -1340,15 +1372,18 @@ class AutoBattleRunner(
                         delay(1100L)
                         checkAlive(token)
 
-                        tapNorm(SELECT_STAMINA_PLUS)
-                        waitForVisual(
-                            token = token,
-                            detector = ::detectUiAfterCardClick,
-                            allowed = setOf("STAMINA_MODAL"),
-                            intervalMs = 400L,
-                            timeoutMs = 8_000L,
-                            label = "打开体力界面"
-                        )
+                        // The selection event can arrive before the transition finishes on tablets.
+                        for (attempt in 1..2) {
+                            tapNorm(SELECT_STAMINA_PLUS)
+                            try {
+                                waitForVisual(token, ::detectUiAfterCardClick, setOf("STAMINA_MODAL"),
+                                    timeoutMs = 6000L, label = "打开体力界面")
+                                break
+                            } catch (e: IllegalStateException) {
+                                checkAlive(token)
+                                if (attempt == 2) throw e
+                            }
+                        }
                         handleStaminaModal(token, desiredPots = calcDesiredPotsForRepeat())
 
                         locateAndClickActivityStage(token, repeatStageId)

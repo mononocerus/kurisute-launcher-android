@@ -1168,15 +1168,22 @@ class MainActivity : AppCompatActivity() {
         var startY = 0f
         var dragging = false
 
-        rootContainer.post {
-            placeFabFromPrefs(edgeMarginPx)
-            scheduleFabFade()
+        // Layout may change after launch (immersive mode, tablet rotation or split screen).
+        rootContainer.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
+            if (r - l != oldR - oldL || b - t != oldB - oldT) {
+                btnMenuToggle.animate().cancel()
+                placeFabFromPrefs(edgeMarginPx)
+            }
         }
+        btnMenuToggle.post { placeFabFromPrefs(edgeMarginPx) }
+        scheduleFabFade()
+        btnMenuToggle.setOnClickListener { setMenuOpen(true) }
 
         btnMenuToggle.setOnTouchListener { v, ev ->
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     mainHandler.removeCallbacks(fadeFabRunnable)
+                    v.animate().cancel()
                     v.animate().alpha(0.95f).setDuration(100).start()
                     downRawX = ev.rawX
                     downRawY = ev.rawY
@@ -1199,10 +1206,14 @@ class MainActivity : AppCompatActivity() {
                     }
                     true
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                MotionEvent.ACTION_CANCEL -> {
+                    placeFabFromPrefs(edgeMarginPx)
+                    scheduleFabFade()
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
                     if (!dragging) {
                         v.performClick()
-                        setMenuOpen(true)
                     } else {
                         val centerX = v.x + v.width / 2f
                         val snapRight = centerX >= rootContainer.width / 2f
@@ -1230,17 +1241,15 @@ class MainActivity : AppCompatActivity() {
     private fun placeFabFromPrefs(edgeMarginPx: Int) {
         val w = rootContainer.width
         val h = rootContainer.height
-        if (w <= 0 || h <= 0) return
-        val lp = btnMenuToggle.layoutParams as FrameLayout.LayoutParams
-        lp.gravity = Gravity.TOP or Gravity.START
-        btnMenuToggle.layoutParams = lp
+        if (btnMenuToggle.width <= 0 || btnMenuToggle.height <= 0 ||
+            w < btnMenuToggle.width + 2 * edgeMarginPx || h < btnMenuToggle.height + 2 * edgeMarginPx) return
         btnMenuToggle.x = if (prefs.fabOnRight) {
             (w - btnMenuToggle.width - edgeMarginPx).toFloat()
         } else {
             edgeMarginPx.toFloat()
         }
         val maxY = (h - btnMenuToggle.height - edgeMarginPx).toFloat()
-        val desiredY = h * prefs.fabYRatio - btnMenuToggle.height / 2f
+        val desiredY = h * prefs.fabYRatio.coerceIn(0.15f, 0.85f) - btnMenuToggle.height / 2f
         btnMenuToggle.y = desiredY.coerceIn(edgeMarginPx.toFloat(), maxY)
     }
 
@@ -1578,7 +1587,8 @@ class MainActivity : AppCompatActivity() {
             "体力/药水：未同步（登录后自动读取，可先手填上限）"
         }
         statusCard.addView(TextView(this).apply {
-            text = staminaLine
+            val lastRun = autoBattleRunner.getStatusMessage()
+            text = if (lastRun.isBlank()) staminaLine else "$staminaLine\n上次停止：$lastRun"
             setTextColor(Color.parseColor(if (inv.known) "#E2E8F0" else "#FCD34D"))
             textSize = 11.5f
             setPadding(0, 0, 0, dp(3))

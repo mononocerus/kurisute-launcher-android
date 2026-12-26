@@ -201,6 +201,7 @@ class GameStateTracker {
         private val CJK_NAME_RE = Regex("^[\\u4e00-\\u9fffA-Za-z·・]{1,12}$")
         private val CJK_ONLY_RE = Regex("^[\\u4e00-\\u9fff]{1,8}$")
         private val STAGE_ROW_MARKER = byteArrayOf(0x00, 0x04, 'E'.code.toByte(), '0'.code.toByte())
+        private val ENTER_STAGE_RE = Regex("\u00075[123]\\d{5}")
         private val ACT_STAGE_COST_ID_RE = Regex("^5[123]\\d{5}$")
 
         fun getJobLabel(jobId: Int, isChinese: Boolean): String {
@@ -444,6 +445,9 @@ class GameStateTracker {
                     val sub = decodeProtoFields(f.buf)
                     val sf = sub.firstOrNull { it.fn == 7 && it.wt == 0 }
                     if (sf != null) return sf.valLong.toInt()
+                    // Protobuf can omit zero-valued stamina in a full player snapshot.
+                    if (sub.any { it.fn == 11 && it.wt == 0 && it.valLong > 0 } &&
+                        sub.any { it.fn == 8 && it.wt == 0 }) return 0
                 }
             }
             return null
@@ -679,10 +683,14 @@ class GameStateTracker {
                 }
                 for ((k, v) in stars) floorStars[k] = v
             }
-            3039, 3053 -> {
+            3031, 3033, 3039, 3053 -> {
                 val latin1 = String(bytes, Charsets.ISO_8859_1)
-                val hit = if (msgId == 3039) ACT_STAGE_ID_RE.find(latin1) else ANY_STAGE_ID_RE.find(latin1)
-                if (hit != null) currentStageId = hit.value
+                val hit = when (msgId) {
+                    3053 -> ANY_STAGE_ID_RE.find(latin1)
+                    3039 -> ACT_STAGE_ID_RE.find(latin1)
+                    else -> ENTER_STAGE_RE.find(latin1)
+                }
+                if (hit != null) currentStageId = hit.value.takeLast(7)
             }
             101, 1020, 3035, 3055 -> {
                 if (msgId != 1020) {
@@ -690,14 +698,21 @@ class GameStateTracker {
                 }
                 if (msgId == 101 || msgId == 1020) {
                     val bag = extractStaminaBag(bytes)
-                    if (bag.isNotEmpty()) {
-                        synchronized(bagLock) {
-                            for ((itemId, cnt) in bag) staminaBag[itemId] = cnt
-                            staminaBagKnown = true
-                            if (msgId == 1020) {
-                                currentStamina?.let { cur -> currentStamina = minOf(999, cur + 30) }
-                            }
+                    synchronized(bagLock) {
+                        if (msgId == 101) {
+                            staminaBag.clear()
+                            currentStageId = ""
+                            staminaBagKnown = bag.isNotEmpty()
                         }
+                        // 1020 may contain just the changed stack. Ignore duplicate notifications.
+                        val consumed = msgId == 1020 && bag.any { (id, count) ->
+                            (id.startsWith("2412") || id == "24110001") &&
+                                (staminaBag[id] ?: 0) > count
+                        }
+                        staminaBag.putAll(bag)
+                        if (bag.isNotEmpty()) staminaBagKnown = true
+                        if (consumed) currentStamina = extractCurrentStamina(bytes)
+                            ?: currentStamina?.let { minOf(999, it + 30) }
                     }
                 }
                 if (msgId != 1020) {

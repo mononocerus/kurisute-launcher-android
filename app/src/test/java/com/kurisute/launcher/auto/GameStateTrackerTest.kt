@@ -41,6 +41,51 @@ class GameStateTrackerTest {
     }
 
     @Test
+    fun repeatBattle_onlyRefillsShortActivityStagesWithinBudget() {
+        val policy = AutoBattleRunner.StaminaPolicy(true, 2, 1)
+        assertTrue(policy.shouldRefill("5300618", 0, 15))
+        assertTrue(policy.shouldRefill("5100600", 14, 15))
+        assertFalse(policy.shouldRefill("5300618", 15, 15))
+        assertFalse(policy.shouldRefill("8800104", 0, 15))
+        assertFalse(policy.shouldRefill("5300618", null, 15))
+        assertEquals(3, policy.batchSize(0))
+        assertEquals(1, policy.batchSize(965))
+        assertEquals(0, policy.batchSize(966))
+        policy.usedLimited = 2
+        assertEquals(1, policy.batchSize(0))
+        policy.usedNormal = 1
+        assertFalse(policy.shouldRefill("5300618", 0, 15))
+        assertEquals(0, policy.batchSize(0))
+    }
+
+    @Test
+    fun repeatBattle_zeroStaminaAndDuplicateBagPacket() {
+        fun bag(n: Long) = buildBytes { out ->
+            fieldBytes(out, 20, buildBytes {
+                fieldBytes(it, 1, "24110001".toByteArray())
+                fieldVarint(it, 2, n)
+            })
+        }
+        val tracker = GameStateTracker()
+        tracker.onProtoPacket(101, bag(2))
+        tracker.onProtoPacket(3033, buildBytes { fieldBytes(it, 2, "5300618".toByteArray()) })
+        assertEquals("5300618", tracker.currentStageId)
+        tracker.onProtoPacket(3035, buildBytes { out ->
+            fieldBytes(out, 7, buildBytes {
+                fieldVarint(it, 8, 5)
+                fieldVarint(it, 11, 100)
+            })
+        })
+        assertEquals(0, tracker.currentStamina)
+        repeat(2) { tracker.onProtoPacket(1020, bag(1)) }
+        assertEquals(30, tracker.currentStamina)
+        assertEquals(1, tracker.getStaminaInventory().normalSmallCount)
+        tracker.onProtoPacket(1020, bag(0))
+        assertEquals(60, tracker.currentStamina)
+        assertEquals(0, tracker.getStaminaInventory().normalSmallCount)
+    }
+
+    @Test
     fun readVarintAndUnpackVarints_decodesCorrectly() {
         val packed = buildBytes {
             writeVarint(it, 0)
