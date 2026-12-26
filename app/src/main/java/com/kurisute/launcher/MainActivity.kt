@@ -133,7 +133,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnAppUpdateBanner: TextView
     private lateinit var tvFooterInfo: TextView
 
-    private var appVersionName: String = "1.3.2"
+    private var appVersionName: String = "1.3.3"
     private var latestDownloadUrl: String? = null
     private var isCheckingUpdate = false
     private var autoDisconnectScheduled = false
@@ -181,9 +181,9 @@ class MainActivity : AppCompatActivity() {
         prefs = LauncherPrefs(this)
         hotUpdateManager = HotUpdateManager(this)
         appVersionName = try {
-            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.3.2"
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "1.3.3"
         } catch (_: Exception) {
-            "1.3.2"
+            "1.3.3"
         }
         gameStateTracker = GameStateTracker()
         stageSlotOcr = StageSlotOcr()
