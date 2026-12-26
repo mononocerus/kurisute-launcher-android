@@ -107,10 +107,12 @@ internal class GachaCatalog {
 
     fun parse(bytes: ByteArray, chars: Map<String, GameStateTracker.CharMeta>): List<Banner> {
         fun find(s: String, from: Int = 0) = GameStateTracker.indexOfBytes(bytes, s.toByteArray(), from)
+        val bannerReferences = mutableSetOf<Int>()
         fun rows(start: Int, count: Int) = sequence {
             var off = start
             while (off >= 0 && off + 7 <= bytes.size) {
-                val row = List(count) {
+                val row = List(count) { col ->
+                    if (count == 19 && (col == 2 || col == 9)) bannerReferences.add(off)
                     val (text, next) = GameStateTracker.readU16BeString(bytes, off)
                     off = next
                     text
@@ -128,7 +130,7 @@ internal class GachaCatalog {
             var pos = find(prefix)
             while (pos >= 0) {
                 val (zh, next) = GameStateTracker.readU16BeString(bytes, pos + n + 4)
-                if (zh.isNotBlank()) {
+                if (pos !in bannerReferences && zh.isNotBlank()) {
                     val ja = GameStateTracker.readU16BeString(bytes, next).first
                     return@getOrPut zh.trim() to ja.ifBlank { zh }.trim()
                 }
@@ -139,7 +141,10 @@ internal class GachaCatalog {
         val costs = rows(find("\u0000\u000510001\u0000\u000520001"), 15).groupBy { it[1] }
         val marker = find("GachaProb")
         if (marker < 0) return emptyList()
-        return rows(find("\u0000\u000520001", marker), 19).mapNotNull { row ->
+        // Collect all title and note offsets first. An empty column followed by a
+        // date in Gacha has the same byte prefix as a Language translation.
+        val records = rows(find("\u0000\u000520001", marker), 19).toList()
+        return records.mapNotNull { row ->
             val id = row[0]
             val options = costs[id] ?: return@mapNotNull null
             val paid = options.any { it[4] == "28130001" }
@@ -171,6 +176,6 @@ internal class GachaCatalog {
                 Banner(id, title.first.ifBlank { options.first()[2].ifBlank { id } }, title.second.ifBlank { title.first },
                     date(row[11]), date(row[13]), later, paid, ticket, one, ten, rates[0], rates[1], ups)
             } catch (_: RuntimeException) { null }
-        }.toList()
+        }
     }
 }
