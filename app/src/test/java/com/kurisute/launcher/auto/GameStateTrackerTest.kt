@@ -41,6 +41,80 @@ class GameStateTrackerTest {
     }
 
     @Test
+    fun repeatAfterRefillUsesRemainingStaminaEvenWithNoBudget() {
+        val policy = AutoBattleRunner.StaminaPolicy(true, 0, 4, usedNormal = 4)
+        val stage = "5300618"
+        for (left in listOf(96, 72, 48, 24)) {
+            assertEquals(AutoBattleRunner.RepeatDecision.RETRY, policy.afterRetryTimeout(stage, left, 24, 1))
+            assertEquals(AutoBattleRunner.RepeatDecision.PAUSE, policy.afterRetryTimeout(stage, left, 24, 3))
+        }
+        assertEquals(AutoBattleRunner.RepeatDecision.FINISH, policy.afterRetryTimeout(stage, 7, 24, 1))
+        assertEquals(AutoBattleRunner.RepeatDecision.PAUSE, policy.afterRetryTimeout(stage, null, 24, 3))
+        assertEquals(AutoBattleRunner.RepeatDecision.PAUSE, policy.afterRetryTimeout(stage, 7, null, 3))
+        policy.usedNormal = 3
+        assertEquals(AutoBattleRunner.RepeatDecision.REFILL, policy.afterRetryTimeout(stage, 7, 24, 1))
+    }
+
+    @Test
+    fun gachaBalancesAndActivePoolResetOnLogin() {
+        val tracker = GameStateTracker()
+        tracker.onProtoPacket(101, buildBytes { out ->
+            fieldBytes(out, 7, buildBytes { fieldVarint(it, 6, 900) })
+            fieldBytes(out, 101, buildBytes { fieldVarint(it, 1, 600) })
+        })
+        assertEquals(Wallet(900, 600, 300), tracker.gacha.wallet)
+        tracker.onProtoPacket(1046, buildBytes { fieldBytes(it, 2, "20012".toByteArray()) })
+        assertEquals(setOf("20012"), tracker.gacha.active)
+        tracker.onProtoPacket(3035, buildBytes { out ->
+            fieldBytes(out, 7, buildBytes { fieldVarint(it, 6, 910) })
+        })
+        assertEquals(Wallet(910, 610, 300), tracker.gacha.wallet)
+        tracker.onProtoPacket(101, byteArrayOf(8, 101))
+        assertNull(tracker.gacha.wallet)
+        assertTrue(tracker.gacha.active.isEmpty())
+    }
+
+    @Test
+    fun gachaTableAndOfflineSimulation() {
+        val bytes = ByteArrayOutputStream()
+        fun row(vararg values: String) {
+            for (v in values) {
+                val b = v.toByteArray()
+                bytes.write(b.size ushr 8)
+                bytes.write(b.size and 255)
+                bytes.write(b)
+            }
+        }
+        row("10001", "20001", "", "", "28130001", "100", "", "", "", "", "", "", "1", "", "")
+        row("10002", "20001", "", "", "28130001", "1500", "", "", "", "", "", "", "10", "", "")
+        row("GachaProb")
+        row("20001", "", "title", "", "", "", "", "", "4;17;79", "notes", "",
+            "2026/10/11/14/0/00", "", "2026/10/31/17/0/00", "", "", "", "600131,600231,600331,600431", "3,3,1,1")
+        row("title", "", "招募", "ガチャ")
+        row("notes", "", "90天后进入常驻", "")
+        val catalog = GachaCatalog()
+        catalog.banners = catalog.parse(bytes.toByteArray(), emptyMap())
+        val banner = catalog.banners.single()
+        assertTrue(banner.paid && banner.joinsStandard)
+        assertEquals("招募", banner.zh)
+        assertEquals(2, banner.ups.size)
+        assertEquals(0.015, banner.ups.first().rate, 1e-9)
+        assertTrue(catalog.available(0).isEmpty())
+        catalog.active = setOf(banner.id)
+        assertEquals(banner, catalog.available(0).single())
+        assertEquals(1.0, banner.both(.01, .01, 300, true), 1e-9)
+        assertEquals(.875, banner.chance(.5, 3), 1e-9)
+        assertEquals(3.0, banner.expectedBoth(.5, .5), 1e-9)
+        val wallet = Wallet(30000, 7500, 22500)
+        val sim = PullSimulator(banner, wallet, kotlin.random.Random(7))
+        assertEquals(150, sim.draw(150).size)
+        assertEquals(0L, sim.balance)
+        assertTrue(sim.draw(1).isEmpty())
+        assertEquals(150, sim.pulls)
+        assertEquals(22500L, wallet.paid)
+    }
+
+    @Test
     fun repeatBattle_onlyRefillsShortActivityStagesWithinBudget() {
         val policy = AutoBattleRunner.StaminaPolicy(true, 2, 1)
         assertTrue(policy.shouldRefill("5300618", 0, 15))

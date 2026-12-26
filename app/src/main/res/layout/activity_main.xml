@@ -583,6 +583,17 @@
                         android:textSize="11.5sp" />
                 </LinearLayout>
 
+                <TextView
+                    android:id="@+id/btnGacha"
+                    android:layout_width="match_parent"
+                    android:layout_height="40dp"
+                    android:layout_marginTop="6dp"
+                    android:background="@drawable/bg_action_btn"
+                    android:gravity="center"
+                    android:text="@string/action_gacha"
+                    android:textColor="@color/text_primary"
+                    android:textSize="12sp" />
+
                 <!-- Shown when a newer APK release is available -->
                 <TextView
                     android:id="@+id/btnAppUpdateBanner"

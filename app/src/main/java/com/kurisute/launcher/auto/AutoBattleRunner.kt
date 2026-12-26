@@ -77,12 +77,22 @@ class AutoBattleRunner(
             hasBudget && stageId.matches(Regex("^5[123]\\d{5}$")) &&
                 current != null && cost != null && current in 0 until cost
 
+        fun afterRetryTimeout(stageId: String, current: Int?, cost: Int?, attempt: Int): RepeatDecision {
+            if (current != null && current >= 0 && cost != null && cost > current) {
+                if (!hasBudget) return RepeatDecision.FINISH
+                return if (shouldRefill(stageId, current, cost)) RepeatDecision.REFILL else RepeatDecision.PAUSE
+            }
+            return if (attempt < 3) RepeatDecision.RETRY else RepeatDecision.PAUSE
+        }
+
         fun batchSize(current: Int?): Int {
             if (!hasBudget || current == null || current !in 0..965) return 0
             val remaining = (maxLimited - usedLimited).toLong() + maxNormal - usedNormal
             return minOf(remaining, ((995 - current) / 30).toLong()).toInt()
         }
     }
+
+    internal enum class RepeatDecision { ENTERED, RETRY, REFILL, FINISH, PAUSE }
 
     private class Waiter(
         val predicate: (String) -> Boolean,
@@ -269,7 +279,10 @@ class AutoBattleRunner(
         }
     }
 
+    private val battleEntries = java.util.concurrent.atomic.AtomicLong()
+
     private fun emitEvent(name: String) {
+        if (isBattleEntry(name)) battleEntries.incrementAndGet()
         if (!running) return
         val iterator = waiters.iterator()
         while (iterator.hasNext()) {
@@ -1222,6 +1235,41 @@ class AutoBattleRunner(
         }
     }
 
+    private fun isBattleEntry(event: String) = event == "stage_entered" || event == "stage_start" ||
+        event == "enter_level_" || event == "stage_result"
+
+    private suspend fun retryRepeatStage(token: Int, stageId: String): RepeatDecision {
+        val baseline = battleEntries.get()
+        val cost = tracker.getStageCostMeta(stageId)?.stamina
+        for (attempt in 1..3) {
+            checkAlive(token)
+            if (battleEntries.get() != baseline || inSettlement) return RepeatDecision.ENTERED
+            report(formatRepeatStatus("再来一遍 ($attempt/3)"))
+            val waiter = Waiter(::isBattleEntry, CompletableDeferred())
+            waiters.add(waiter)
+            try {
+                if (battleEntries.get() != baseline || inSettlement) return RepeatDecision.ENTERED
+                tapNorm(RESULT_RETRY)
+                if (kotlinx.coroutines.withTimeoutOrNull(5000L) { waiter.deferred.await() } != null) {
+                    return RepeatDecision.ENTERED
+                }
+                val stillWon = detectSettlementOutcomeUi().first == "WIN_READY"
+                checkAlive(token)
+                if (waiter.deferred.isCompleted) return RepeatDecision.ENTERED
+                if (!stillWon) {
+                    // The scene changed. Do not send more clicks during a slow load.
+                    return if (kotlinx.coroutines.withTimeoutOrNull(30000L) { waiter.deferred.await() } != null)
+                        RepeatDecision.ENTERED else RepeatDecision.PAUSE
+                }
+                val decision = staminaPolicy.afterRetryTimeout(stageId, tracker.currentStamina, cost, attempt)
+                if (decision != RepeatDecision.RETRY) return decision
+            } finally {
+                waiters.remove(waiter)
+            }
+        }
+        return RepeatDecision.PAUSE
+    }
+
     fun startRepeatBattle(options: RunOptions) {
         if (running) stop("停止当前任务")
         running = true
@@ -1321,45 +1369,22 @@ class AutoBattleRunner(
                     wins++
                     consecutiveDefeats = 0
                     val repeatStageId = tracker.currentStageId
-                    val curStam = tracker.currentStamina
-                    val stageCost = if (repeatStageId.isNotEmpty()) tracker.getStageCostMeta(repeatStageId)?.stamina else null
-                    val sp = staminaPolicy
-                    // A short retry may still emit preparation packets without starting a battle.
-                    val refillNow = sp.shouldRefill(repeatStageId, curStam, stageCost)
-                    val retried = if (refillNow) false else {
-                        report(formatRepeatStatus("点击再来一遍"))
-                        try {
-                            repeatUntilEvent(
-                                token = token,
-                                actionFn = { tapNorm(RESULT_RETRY) },
-                                predicate = { it == "stage_entered" || it == "stage_start" || it == "enter_level_" },
-                                intervalMs = 4500L,
-                                maxAttempts = 1,
-                                label = "再来一遍"
-                            )
-                            true
-                        } catch (e: IllegalStateException) {
-                            checkAlive(token)
-                            if (detectSettlementOutcomeUi().first != "WIN_READY") throw e
-                            false
+                    val decision = retryRepeatStage(token, repeatStageId)
+                    checkAlive(token)
+                    when (decision) {
+                        RepeatDecision.ENTERED, RepeatDecision.RETRY -> continue
+                        RepeatDecision.FINISH -> {
+                            tapNorm(RESULT_EXIT)
+                            stop("剩余体力不足一场且无补药额度（胜 $wins 场 · 败 $defeats 场）")
+                            return@launch
                         }
+                        RepeatDecision.PAUSE -> {
+                            stop("未确认再战，已暂停（体力 ${tracker.currentStamina ?: "未知"}，消耗 ${tracker.getStageCostMeta(repeatStageId)?.stamina ?: "未知"}）")
+                            return@launch
+                        }
+                        RepeatDecision.REFILL -> Unit
                     }
-
-                    if (!retried) {
-                        if (!sp.hasBudget) {
-                            try { tapNorm(RESULT_EXIT) } catch (_: Throwable) {}
-                            stop("体力及自然恢复已全部打完（共胜 $wins 场 · 败 $defeats 场）")
-                            return@launch
-                        }
-                        if (stageCost != null && curStam != null && curStam >= stageCost) {
-                            stop("再战未启动，当前体力充足，未消耗药水（已胜 $wins 场）")
-                            return@launch
-                        }
-                        if (!repeatStageId.matches(Regex("^5[123]\\d{5}$"))) {
-                            stop("体力不足，无法自动定位非活动关卡（已胜 $wins 场）")
-                            return@launch
-                        }
-
+                    run {
                         report("体力不足，退回选关补药并重返关卡…")
                         repeatUntilEvent(
                             token = token,

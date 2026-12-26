@@ -720,6 +720,19 @@ class MainActivity : AppCompatActivity() {
             showAutoBattleDialog()
         }
 
+        findViewById<TextView>(R.id.btnGacha).setOnClickListener {
+            setMenuOpen(false)
+            lifecycleScope.launch {
+                val catalog = gameStateTracker.gacha
+                if (catalog.banners.isEmpty()) {
+                    withContext(Dispatchers.IO) {
+                        gameStateTracker.loadTableMetadata(File(filesDir, "patched-bundles"), force = true)
+                    }
+                }
+                if (!isFinishing && !isDestroyed) showGachaDialog(catalog, prefs.isChinese)
+            }
+        }
+
         btnTowerHelper.setOnClickListener {
             setMenuOpen(false)
             showTowerHelperDialog()

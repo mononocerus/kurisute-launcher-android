@@ -583,7 +583,7 @@ class GameStateTracker {
             }
         }
 
-        private fun indexOfBytes(haystack: ByteArray, needle: ByteArray, from: Int): Int {
+        internal fun indexOfBytes(haystack: ByteArray, needle: ByteArray, from: Int): Int {
             val limit = haystack.size - needle.size
             var i = from
             while (i <= limit) {
@@ -600,7 +600,7 @@ class GameStateTracker {
             return -1
         }
 
-        private fun readU16BeString(buf: ByteArray, start: Int): Pair<String, Int> {
+        internal fun readU16BeString(buf: ByteArray, start: Int): Pair<String, Int> {
             if (start + 2 > buf.size) return "" to buf.size
             val len = ((buf[start].toInt() and 0xFF) shl 8) or (buf[start + 1].toInt() and 0xFF)
             val dataStart = start + 2
@@ -667,11 +667,14 @@ class GameStateTracker {
     @Volatile private var stageCosts: Map<String, StageCostMeta> = emptyMap()
     @Volatile private var lastLoadedTableKey: String = ""
 
+    internal val gacha = GachaCatalog()
+
     fun getCapturedMsgIds(): List<Int> = capturedMsgIds.sorted()
 
     fun onProtoPacket(msgId: Int, bytes: ByteArray) {
         if (bytes.isEmpty()) return
         capturedMsgIds.add(msgId)
+        gacha.observe(msgId, bytes)
         when (msgId) {
             97, 2202 -> {
                 parseActivityMsg97(bytes)?.let { activityProgress = it }
@@ -822,6 +825,7 @@ class GameStateTracker {
             if (parsedChars.isNotEmpty()) charsMeta = parsedChars
             if (parsedFloors.isNotEmpty()) bossFloors = parsedFloors
             if (parsedCosts.isNotEmpty()) stageCosts = parsedCosts
+            gacha.banners = runCatching { gacha.parse(payloadBytes, parsedChars) }.getOrDefault(emptyList())
             lastLoadedTableKey = key
             parsedFloors.isNotEmpty() || parsedChars.isNotEmpty() || parsedCosts.isNotEmpty()
         } catch (_: Throwable) {
