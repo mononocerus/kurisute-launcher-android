@@ -293,6 +293,30 @@ object SubscriptionParser {
         return proxy
     }
 
+    private fun parseAnyTlsUri(line: String): Map<String, Any?>? {
+        val (base, name) = splitFragment(line)
+        val uri = URI(base)
+        val server = uri.host?.removeSurrounding("[", "]") ?: return null
+        val port = if (uri.port == -1) 443 else uri.port
+        if (port !in 1..65535) return null
+        // URI userInfo decodes percent escapes while preserving literal '+'.
+        val password = uri.userInfo?.takeIf { it.isNotEmpty() } ?: return null
+        val params = parseQueryParams(uri.rawQuery)
+        val proxy = linkedMapOf<String, Any?>(
+            "name" to name.ifBlank { "$server:$port" },
+            "type" to "anytls", "server" to server, "port" to port, "password" to password
+        )
+        val sni = params["sni"] ?: params["serverName"]
+        if (!sni.isNullOrBlank()) proxy["sni"] = sni
+        val insecure = params["insecure"] ?: params["allowInsecure"] ?: params["skip-cert-verify"]
+        proxy["skip-cert-verify"] = insecure == "1" || insecure.equals("true", ignoreCase = true)
+        val fp = params["fp"] ?: params["client-fingerprint"]
+        if (!fp.isNullOrBlank()) proxy["client-fingerprint"] = fp
+        params["alpn"]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
+            ?.takeIf { it.isNotEmpty() }?.let { proxy["alpn"] = it }
+        return proxy
+    }
+
     private fun parseUriLines(text: String): List<Map<String, Any?>> {
         val proxies = ArrayList<Map<String, Any?>>()
         for (rawLine in text.lineSequence()) {
@@ -300,6 +324,7 @@ object SubscriptionParser {
             if (line.isEmpty()) continue
             try {
                 val p = when {
+                    line.startsWith("anytls://", ignoreCase = true) -> parseAnyTlsUri(line)
                     line.startsWith("vmess://", ignoreCase = true) -> parseVmessUri(line)
                     line.startsWith("ss://", ignoreCase = true) -> parseSsUri(line)
                     line.startsWith("trojan://", ignoreCase = true) -> parseTrojanUri(line)
@@ -338,7 +363,9 @@ object SubscriptionParser {
         return Yaml(SafeConstructor(loaderOpts)).load<Any?>(rawText)
     }
 
-    fun parseSubscriptionContent(rawText: String): ParsedSubscription {
+    fun parseSubscriptionContent(rawText: String): ParsedSubscription = parseContent(rawText, true)
+
+    private fun parseContent(rawText: String, allowBase64: Boolean): ParsedSubscription {
         val text = rawText.trim()
         if (text.isEmpty()) throw IllegalArgumentException("订阅返回内容为空")
 
@@ -372,18 +399,17 @@ object SubscriptionParser {
             proxies = parseUriLines(text)
         }
 
-        // 3. Base64-decoded URI list
-        if (proxies.isEmpty()) {
+        // Decode only once, accepting either YAML or URI lines.
+        if (allowBase64 && proxies.isEmpty()) {
             try {
-                val decoded = decodeBase64Flexible(text)
-                proxies = parseUriLines(decoded)
+                return parseContent(decodeBase64Flexible(text), false)
             } catch (_: Exception) {
                 // Ignore
             }
         }
 
         if (proxies.isEmpty()) {
-            throw IllegalArgumentException("未能解析出有效节点（支持 Clash YAML 和 Base64/vmess/ss/trojan/vless/hysteria2）")
+            throw IllegalArgumentException("未能解析出有效节点（支持 Clash YAML 和 Base64/anytls/vmess/ss/trojan/vless/hysteria2）")
         }
 
         // Deduplicate names, then stable-sort Japan nodes to the top

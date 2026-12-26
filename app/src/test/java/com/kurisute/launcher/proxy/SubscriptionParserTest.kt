@@ -9,6 +9,39 @@ import java.util.Base64
 class SubscriptionParserTest {
 
     @Test
+    fun mixedSubscriptionKeepsJapaneseAnyTlsNodes() {
+        val raw = """
+            trojan://demo@us.example.org:443#US
+            anytls://a+b%40c@jp.example.org/?sni=t.example.org&alpn=h2%2Chttp%2F1.1&fp=chrome#%E6%97%A5%E6%9C%AC
+            anytls://demo@[2001:db8::1]:8443?insecure=1#日本%20-%20北方接入
+            anytls://bad:70000#invalid
+        """.trimIndent()
+        val encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(raw.toByteArray())
+        for (text in listOf(raw, encoded)) {
+            val parsed = SubscriptionParser.parseSubscriptionContent(text)
+            assertEquals(listOf("日本", "日本 - 北方接入", "US"), parsed.nodes.map { it.name })
+            assertEquals(2, parsed.nodes.count { it.isJapan && it.type == "anytls" })
+            val jp = parsed.rawProxies.first()
+            assertEquals("a+b@c", jp["password"])
+            assertEquals(443, jp["port"])
+            assertEquals("t.example.org", jp["sni"])
+            assertEquals(listOf("h2", "http/1.1"), jp["alpn"])
+            assertEquals("chrome", jp["client-fingerprint"])
+            assertEquals(false, jp["skip-cert-verify"])
+            assertEquals(true, parsed.rawProxies[1]["skip-cert-verify"])
+            assertEquals("2001:db8::1", parsed.rawProxies[1]["server"])
+        }
+    }
+
+    @Test
+    fun base64YamlPreservesAnyTls() {
+        val yaml = "proxies: [{name: 日本, type: anytls, server: jp.example.org, port: 443, password: demo}]"
+        val parsed = SubscriptionParser.parseSubscriptionContent(Base64.getEncoder().encodeToString(yaml.toByteArray()))
+        assertTrue(parsed.nodes.single().isJapan)
+        assertEquals("anytls", parsed.nodes.single().type)
+    }
+
+    @Test
     fun parseClashYaml_preservesExtendedFieldsDedupesAndSortsJapanFirst() {
         val yaml = """
             proxies:

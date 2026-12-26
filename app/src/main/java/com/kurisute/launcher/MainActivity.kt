@@ -1013,6 +1013,7 @@ class MainActivity : AppCompatActivity() {
             showSubscriptionDialog()
             return
         }
+        val region = if (nodeList.any { it.isJapan }) "日本节点" else "节点（未识别到日本，显示全部）"
         val labels = nodeList.map { n ->
             val prefix = if (n.isJapan) "\uD83C\uDDEF\uD83C\uDDF5 " else ""
             "$prefix${n.name} (${n.type})"
@@ -1020,7 +1021,7 @@ class MainActivity : AppCompatActivity() {
         val curIdx = nodeList.indexOfFirst { it.name == proxyManager.getSelectedNode() }.coerceAtLeast(0)
 
         AlertDialog.Builder(this)
-            .setTitle("选择日本节点（共 ${nodeList.size} 个）")
+            .setTitle("选择$region · 共 ${nodeList.size} 个")
             .setSingleChoiceItems(labels, curIdx) { dialog, which ->
                 val chosen = nodeList[which].name
                 dialog.dismiss()
@@ -1039,7 +1040,7 @@ class MainActivity : AppCompatActivity() {
             }
             .setPositiveButton("一键测速选最快") { _, _ ->
                 lifecycleScope.launch {
-                    showToast("正在并发测速 ${nodeList.size} 个日本节点…")
+                    showToast("正在并发测速 ${nodeList.size} 个节点…")
                     try {
                         val ranked = proxyManager.testAllDisplayNodes()
                         val best = ranked.firstOrNull { it.second > 0 }

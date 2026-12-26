@@ -77,9 +77,10 @@ class MihomoProxyManager(
         private const val JSON_MEDIA = "application/json; charset=utf-8"
 
         private val SUB_UA_LIST = listOf(
-            "ClashforWindows/0.20.39" to "ClashFW",
-            "clash.meta" to "ClashMeta",
             "mihomo/1.19.36" to "Mihomo",
+            "FlClash" to "FlClash",
+            "clash.meta" to "ClashMeta",
+            "ClashforWindows/0.20.39" to "ClashFW",
             "v2rayN/6.60" to "v2rayN",
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36" to "Chrome"
         )
@@ -334,8 +335,7 @@ class MihomoProxyManager(
         throw IllegalStateException("找不到可用本地端口")
     }
 
-    private suspend fun applyParsedSubscription(rawText: String, sourceUrl: String?): FetchResult {
-        val parsed = SubscriptionParser.parseSubscriptionContent(rawText)
+    private suspend fun applyParsedSubscription(parsed: ParsedSubscription, sourceUrl: String?): FetchResult {
         mihomoDir.mkdirs()
         val tmp = File(mihomoDir, "cached_proxies.yaml.tmp")
         tmp.writeText(SubscriptionParser.dumpYaml(parsed.rawProxies), Charsets.UTF_8)
@@ -348,10 +348,9 @@ class MihomoProxyManager(
         rawProxies = parsed.rawProxies
         nodes = parsed.nodes
 
-        var selected = prefs.selectedProxyNode
-        if (selected.isEmpty() || parsed.nodes.none { it.name == selected }) {
-            selected = parsed.nodes.firstOrNull { it.isJapan }?.name ?: parsed.nodes.first().name
-        }
+        val previous = parsed.nodes.find { it.name == prefs.selectedProxyNode }
+        val selected = (previous?.takeIf { it.isJapan } ?: parsed.nodes.firstOrNull { it.isJapan }
+            ?: previous ?: parsed.nodes.first()).name
         prefs.selectedProxyNode = selected
         if (sourceUrl != null) {
             prefs.subscriptionUrl = sourceUrl
@@ -359,7 +358,7 @@ class MihomoProxyManager(
         lastError = ""
 
         val jpCount = parsed.nodes.count { it.isJapan }
-        Log.i(TAG, "Subscription parsed: total=${parsed.nodes.size}, jp=$jpCount, selected=$selected")
+        Log.i(TAG, "Subscription parsed: total=${parsed.nodes.size}, jp=$jpCount")
 
         if (mihomoProc?.isAlive == true) {
             startMihomo()
@@ -375,7 +374,7 @@ class MihomoProxyManager(
 
     suspend fun importRawSubscription(rawText: String): FetchResult = withContext(Dispatchers.IO) {
         try {
-            applyParsedSubscription(rawText, null)
+            applyParsedSubscription(SubscriptionParser.parseSubscriptionContent(rawText), null)
         } catch (e: Exception) {
             val msg = e.message ?: "节点解析失败"
             lastError = msg
@@ -396,15 +395,26 @@ class MihomoProxyManager(
         // Privacy redline: never log full subscription URL
         Log.i(TAG, "Fetching subscription with multi-UA polling…")
         var lastErr = ""
-
+        var best: ParsedSubscription? = null
+        val deadline = android.os.SystemClock.elapsedRealtime() + 30000L
         for ((ua, label) in SUB_UA_LIST) {
+            val remaining = deadline - android.os.SystemClock.elapsedRealtime()
+            if (remaining <= 0) break
             try {
                 val req = Request.Builder()
                     .url(targetUrl)
                     .header("User-Agent", ua)
                     .header("Accept", "*/*")
                     .build()
-                subClient.newCall(req).execute().use { resp ->
+                val call = subClient.newCall(req)
+                call.timeout().timeout(minOf(remaining, if (best == null) 12000L else 4000L), TimeUnit.MILLISECONDS)
+                val response = call.execute()
+                if (response.code == 429) {
+                    response.close()
+                    lastErr = "请求过于频繁，请稍后再试"
+                    break
+                }
+                response.use { resp ->
                     if (!resp.isSuccessful) {
                         lastErr = "$label: HTTP ${resp.code}"
                         return@use
@@ -415,16 +425,33 @@ class MihomoProxyManager(
                         return@use
                     }
                     try {
-                        val res = applyParsedSubscription(body, targetUrl)
-                        Log.i(TAG, "Subscription fetched via $label")
-                        return@withContext res
-                    } catch (parseErr: Exception) {
-                        // HTTP 200 HTML WAF block page -> keep polling next UA
-                        lastErr = "$label: ${parseErr.message}"
+                        val candidate = SubscriptionParser.parseSubscriptionContent(body)
+                        val jp = candidate.nodes.count { it.isJapan }
+                        Log.i(TAG, "$label: total=" + candidate.nodes.size + ", jp=$jp")
+                        if (jp > 0 || candidate.nodes.size > (best?.nodes?.size ?: 0)) best = candidate
+                    } catch (_: IllegalArgumentException) {
+                        lastErr = "$label: 未识别到有效节点"
                     }
                 }
-            } catch (e: Exception) {
-                lastErr = "$label: ${e.message}"
+                if (best?.nodes?.any { it.isJapan } == true) break
+            } catch (e: java.io.IOException) {
+                lastErr = "$label: " + e.javaClass.simpleName
+            } catch (_: IllegalArgumentException) {
+                lastErr = "订阅地址格式错误"
+                break
+            }
+        }
+
+        best?.let { chosen ->
+            if (targetUrl == prefs.subscriptionUrl && nodes.any { it.isJapan } && chosen.nodes.none { it.isJapan }) {
+                return@withContext FetchResult(ok = false, error = "本次未识别到日本节点，已保留原订阅节点")
+            }
+            return@withContext try {
+                applyParsedSubscription(chosen, targetUrl)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                FetchResult(ok = false, error = "保存订阅或更新代理失败")
             }
         }
 
