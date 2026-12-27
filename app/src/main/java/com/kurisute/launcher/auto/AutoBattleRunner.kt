@@ -40,6 +40,7 @@ class AutoBattleRunner(
     private val webViewProvider: () -> WebView?,
     private val tracker: GameStateTracker,
     private val ocr: StageSlotOcr,
+    private val beforeSample: suspend () -> Unit = {},
     private val onStatusUpdate: (running: Boolean, message: String) -> Unit
 ) {
 
@@ -472,6 +473,7 @@ class AutoBattleRunner(
     // ==================== PixelCopy Tiny-Rect Sensors ====================
 
     private suspend fun captureRegionBitmap(region: NormRegion, geom: CanvasGeometry, preview: Boolean = false): Bitmap? {
+        withContext(Dispatchers.Main) { beforeSample() }
         val window = activity.window ?: return null
         val decor = window.decorView
         val winW = decor.width

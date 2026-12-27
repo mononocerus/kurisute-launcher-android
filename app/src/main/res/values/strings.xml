@@ -82,6 +82,7 @@
     <string name="action_tower_helper">爬塔助手</string>
     <string name="auto_stop">停止</string>
     <string name="auto_running_default">Beta 自动战斗运行中…</string>
+    <string name="action_quests">任务进度</string>
     <string name="action_gacha">卡池分析 · 模拟抽卡</string>
     <string name="login_help">登录帮助</string>
     <string name="manage_accounts">账号管理 · %1$s</string>

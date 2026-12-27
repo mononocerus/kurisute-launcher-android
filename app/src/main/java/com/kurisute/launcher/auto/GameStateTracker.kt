@@ -668,12 +668,17 @@ class GameStateTracker {
     @Volatile private var lastLoadedTableKey: String = ""
 
     internal val gacha = GachaCatalog()
+    internal val quests = QuestTracker()
+    @Volatile internal var onQuestsChanged: (() -> Unit)? = null
 
     fun getCapturedMsgIds(): List<Int> = capturedMsgIds.sorted()
 
     fun onProtoPacket(msgId: Int, bytes: ByteArray) {
         if (bytes.isEmpty()) return
         capturedMsgIds.add(msgId)
+        if (msgId == 101 || msgId == 1024 || msgId == 1025 || msgId == 1026 || msgId == 1068) {
+            if (runCatching { quests.onProtoPacket(msgId, bytes) }.getOrDefault(false)) onQuestsChanged?.invoke()
+        }
         gacha.observe(msgId, bytes)
         when (msgId) {
             97, 2202 -> {
@@ -826,6 +831,7 @@ class GameStateTracker {
             if (parsedFloors.isNotEmpty()) bossFloors = parsedFloors
             if (parsedCosts.isNotEmpty()) stageCosts = parsedCosts
             gacha.banners = runCatching { gacha.parse(payloadBytes, parsedChars) }.getOrDefault(emptyList())
+            if (runCatching { quests.loadTableMetadata(payloadBytes) }.getOrDefault(false)) onQuestsChanged?.invoke()
             lastLoadedTableKey = key
             parsedFloors.isNotEmpty() || parsedChars.isNotEmpty() || parsedCosts.isNotEmpty()
         } catch (_: Throwable) {

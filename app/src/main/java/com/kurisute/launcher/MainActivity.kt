@@ -139,6 +139,7 @@ class MainActivity : AppCompatActivity() {
     private var isCheckingUpdate = false
     private var nativeQuality = false
     private val accounts by lazy { AccountProfiles(this) }
+    private val questDialog by lazy { QuestDialog(this) }
     private val loginHelp by lazy { LoginHelp(this) }
     private var activeCookies: CookieManager? = null
     private var pageGeneration = 0
@@ -228,7 +229,7 @@ class MainActivity : AppCompatActivity() {
             add(R.drawable.ic_edge_battle, btnAutoBattle)
             add(R.drawable.ic_edge_gem, findViewById(R.id.btnGacha))
             add(R.drawable.ic_edge_tower, btnTowerHelper)
-            add(R.drawable.ic_edge_refresh, btnReload)
+            add(R.drawable.ic_edge_quests, findViewById(R.id.btnQuests))
             observe(this@MainActivity)
         }
         setupDraggableFab()
@@ -328,12 +329,26 @@ class MainActivity : AppCompatActivity() {
 
     private fun bindAccountRunner() {
         val accountTracker = gameStateTracker
+        accountTracker.onQuestsChanged = {
+            mainHandler.post {
+                if (accountTracker === gameStateTracker && !isDestroyed && !isFinishing && questDialog.isShowing) {
+                    questDialog.refresh(accountTracker.quests, prefs.isChinese)
+                }
+            }
+        }
         autoBattleRunner = AutoBattleRunner(
             activity = this,
             scope = lifecycleScope,
             webViewProvider = { webView.takeIf { gameStateTracker === accountTracker } },
             tracker = gameStateTracker,
-            ocr = stageSlotOcr
+            ocr = stageSlotOcr,
+            beforeSample = {
+                if (gameStateTracker === accountTracker && questDialog.isShowing) {
+                    questDialog.dismiss()
+                    // Wait for the unobscured WebView to be composited before PixelCopy.
+                    kotlinx.coroutines.delay(90)
+                }
+            }
         ) { running, message ->
             if (gameStateTracker !== accountTracker) return@AutoBattleRunner
             updateAutoRunBar(running, message)
@@ -360,6 +375,7 @@ class MainActivity : AppCompatActivity() {
                     activeCookies?.flush()
                     destroyCurrentWebView()
                     rendererFailures.clear()
+                    gameStateTracker.onQuestsChanged = null
                     val fresh = GameStateTracker()
                     gameStateTracker = fresh
                     bindAccountRunner()
@@ -532,6 +548,7 @@ class MainActivity : AppCompatActivity() {
                     loginHelp.reset()
                     webView = null
                     docStartScriptHandler = null
+                    questDialog.dismiss()
                     webViewContainer.removeView(view)
                     view.destroy()
                     autoBattleRunner.onPageLost("渲染进程退出，已停止自动战斗，请确认进度后重启任务")
@@ -658,6 +675,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun destroyCurrentWebView() {
+        if (questDialog.isShowing) questDialog.dismiss()
         loginHelp.reset()
         activeCookies = null
         try {
@@ -844,6 +862,17 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 if (!isFinishing && !isDestroyed) showGachaDialog(catalog, prefs.isChinese)
+            }
+        }
+
+        findViewById<TextView>(R.id.btnQuests).setOnClickListener {
+            setMenuOpen(false)
+            val tracker = gameStateTracker
+            questDialog.show(tracker.quests, prefs.isChinese)
+            if (!tracker.quests.snapshot(prefs.isChinese).tableReady) {
+                lifecycleScope.launch(Dispatchers.IO) {
+                    tracker.loadTableMetadata(File(filesDir, "patched-bundles"), force = true)
+                }
             }
         }
 
@@ -1406,6 +1435,10 @@ class MainActivity : AppCompatActivity() {
                     return
                 }
                 val wv = webView
+                if (questDialog.isShowing) {
+                    questDialog.dismiss()
+                    return
+                }
                 val curUrl = wv?.url.orEmpty()
                 if (wv != null && wv.canGoBack() && !curUrl.startsWith(GAME_URL)) {
                     wv.goBack()
@@ -2032,6 +2065,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (::gameStateTracker.isInitialized) gameStateTracker.onQuestsChanged = null
         if (::autoBattleRunner.isInitialized) {
             autoBattleRunner.stop("应用退出")
         }

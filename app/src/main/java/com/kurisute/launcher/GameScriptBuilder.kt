@@ -462,7 +462,11 @@ object GameScriptBuilder {
           97: 1,
           101: 1,
           1020: 1,
-        1046: 1,
+          1024: 1,
+          1025: 1,
+          1026: 1,
+          1046: 1,
+          1068: 1,
           2202: 1,
           3031: 1,
           3033: 1,
@@ -516,6 +520,13 @@ object GameScriptBuilder {
           } catch (_) {}
         }
 
+        function isGameApi(input) {
+          try {
+            var target = new URL(input, location.href);
+            return target.protocol === 'https:' && (target.hostname === 'mofushippo.com' ||
+              target.hostname.endsWith('.mofushippo.com'));
+          } catch (_) { return false; }
+        }
         var origOpen = XMLHttpRequest.prototype.open;
         var origSend = XMLHttpRequest.prototype.send;
         XMLHttpRequest.prototype.open = function (method, url) {
@@ -523,7 +534,7 @@ object GameScriptBuilder {
           return origOpen.apply(this, arguments);
         };
         XMLHttpRequest.prototype.send = function () {
-          if (this.__crystalUrl && this.__crystalUrl.indexOf('mofushippo.com') !== -1) {
+          if (this.__crystalUrl && isGameApi(this.__crystalUrl)) {
             this.addEventListener('load', function () {
               try {
                 if (this.response instanceof ArrayBuffer) {
@@ -548,9 +559,9 @@ object GameScriptBuilder {
         if (typeof window.fetch === 'function') {
           var origFetch = window.fetch.bind(window);
           window.fetch = function (input, init) {
-            var url = typeof input === 'string' ? input : (input && input.url) || '';
+            var url = typeof input === 'string' ? input : (input && (input.url || input.href)) || '';
             var p = origFetch(input, init);
-            if (url.indexOf('mofushippo.com') !== -1) {
+            if (url && isGameApi(url)) {
               p.then(function (resp) {
                 try {
                   resp.clone().arrayBuffer().then(emitProtoIfWatched).catch(function () {});
