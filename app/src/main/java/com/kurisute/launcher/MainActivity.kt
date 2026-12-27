@@ -138,6 +138,9 @@ class MainActivity : AppCompatActivity() {
     private var latestDownloadUrl: String? = null
     private var isCheckingUpdate = false
     private var nativeQuality = false
+    private val accounts by lazy { AccountProfiles(this) }
+    private val loginHelp by lazy { LoginHelp(this) }
+    private var activeCookies: CookieManager? = null
     private var pageGeneration = 0
     private var awaitingNavigation = false
     private val rendererFailures = java.util.ArrayDeque<Long>()
@@ -214,18 +217,7 @@ class MainActivity : AppCompatActivity() {
                 updateLoadingBanner()
             }
         }
-        autoBattleRunner = AutoBattleRunner(
-            activity = this,
-            scope = lifecycleScope,
-            webViewProvider = { webView },
-            tracker = gameStateTracker,
-            ocr = stageSlotOcr
-        ) { running, message ->
-            updateAutoRunBar(running, message)
-            if (!running && message.isNotBlank()) {
-                showToast(message)
-            }
-        }
+        bindAccountRunner()
         lastReadyCount = localizationPatcher.getReadyCount()
         lifecycleScope.launch(Dispatchers.IO) {
             gameStateTracker.loadTableMetadata(patchedBundlesDir)
@@ -334,11 +326,71 @@ class MainActivity : AppCompatActivity() {
         tvFooterInfo = findViewById(R.id.tvFooterInfo)
     }
 
+    private fun bindAccountRunner() {
+        val accountTracker = gameStateTracker
+        autoBattleRunner = AutoBattleRunner(
+            activity = this,
+            scope = lifecycleScope,
+            webViewProvider = { webView.takeIf { gameStateTracker === accountTracker } },
+            tracker = gameStateTracker,
+            ocr = stageSlotOcr
+        ) { running, message ->
+            if (gameStateTracker !== accountTracker) return@AutoBattleRunner
+            updateAutoRunBar(running, message)
+            if (!running && message.isNotBlank()) {
+                showToast(message)
+            }
+        }
+    }
+
+    private fun setupAccounts() {
+        val button = findViewById<TextView>(R.id.btnAccounts)
+        button.text = getString(R.string.manage_accounts, accounts.alias)
+        button.setOnClickListener {
+            if (isProxyStarting) {
+                showToast("代理正在连接，请稍后再切换")
+                return@setOnClickListener
+            }
+            accounts.show { changed ->
+                button.text = getString(R.string.manage_accounts, accounts.alias)
+                if (changed) {
+                    cancelAutoDisconnect()
+                    autoBattleRunner.stop("账号切换，已停止自动战斗")
+                    updateAutoRunBar(false, "")
+                    activeCookies?.flush()
+                    destroyCurrentWebView()
+                    rendererFailures.clear()
+                    val fresh = GameStateTracker()
+                    gameStateTracker = fresh
+                    bindAccountRunner()
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        fresh.loadTableMetadata(File(filesDir, "patched-bundles"))
+                    }
+                    setMenuOpen(false)
+                    reloadWithProxyIfNeeded(true, "切换账号")
+                }
+            }
+        }
+        findViewById<TextView>(R.id.btnLoginHelp).setOnClickListener { loginHelp.show() }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun createAndAttachWebView(urlToLoad: String) {
         destroyCurrentWebView()
 
         val instance = WebView(this)
+        val cookies = try {
+            accounts.attach(instance)
+        } catch (_: RuntimeException) {
+            instance.destroy()
+            awaitingNavigation = false
+            isPageLoading = false
+            updateLoadingBanner()
+            setMenuOpen(true)
+            showToast("无法打开独立账号，请更新系统 WebView，或从账号管理切回默认账号")
+            return
+        }
+        activeCookies = cookies
         val wv = instance.apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -370,7 +422,7 @@ class MainActivity : AppCompatActivity() {
                 textZoom = 100
             }
 
-            addJavascriptInterface(KurisuteBridge(), "__KurisuteBridge")
+            addJavascriptInterface(KurisuteBridge(gameStateTracker, autoBattleRunner), "__KurisuteBridge")
 
             webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(
@@ -385,6 +437,7 @@ class MainActivity : AppCompatActivity() {
                     if (view !== webView) return
                     if (awaitingNavigation && isProxyStarting) return
                     awaitingNavigation = false
+                    loginHelp.reset()
                     super.onPageStarted(view, url, favicon)
                     isPageLoading = true
                     updateLoadingBanner()
@@ -421,7 +474,8 @@ class MainActivity : AppCompatActivity() {
                     super.onPageFinished(view, url)
                     isPageLoading = false
                     updateLoadingBanner()
-                    CookieManager.getInstance().flush()
+                    cookies.flush()
+                    if (view != null) loginHelp.inspect(view, url)
                     if (url != null &&
                         url.startsWith(GAME_URL) &&
                         prefs.proxyMode == "smart" &&
@@ -441,12 +495,28 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
+                override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
+                    if (view !== webView || !request.isForMainFrame) return
+                    isPageLoading = false
+                    updateLoadingBanner()
+                    loginHelp.network(request.url.toString(), error.errorCode)
+                }
+
+                override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+                    if (view === webView && request.isForMainFrame) {
+                        loginHelp.http(request.url.toString(), response.statusCode)
+                    }
+                }
+
                 override fun onReceivedSslError(
                     view: WebView?,
                     handler: SslErrorHandler?,
                     error: SslError?
                 ) {
                     handler?.cancel()
+                    if (view != null && view === webView && error?.url == view.url) {
+                        loginHelp.network(view.url, WebViewClient.ERROR_FAILED_SSL_HANDSHAKE)
+                    }
                 }
 
                 override fun onRenderProcessGone(
@@ -458,6 +528,8 @@ class MainActivity : AppCompatActivity() {
                     pageGeneration++
                     isProxyStarting = false
                     awaitingNavigation = false
+                    activeCookies = null
+                    loginHelp.reset()
                     webView = null
                     docStartScriptHandler = null
                     webViewContainer.removeView(view)
@@ -536,7 +608,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        CookieManager.getInstance().apply {
+        cookies.apply {
             setAcceptCookie(true)
             setAcceptThirdPartyCookies(wv, true)
         }
@@ -586,6 +658,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun destroyCurrentWebView() {
+        loginHelp.reset()
+        activeCookies = null
         try {
             docStartScriptHandler?.remove()
         } catch (_: Exception) {
@@ -603,6 +677,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupMenuInteractions() {
+        setupAccounts()
         menuScrim.setOnClickListener { setMenuOpen(false) }
         btnMenuClose.setOnClickListener { setMenuOpen(false) }
 
@@ -1351,23 +1426,28 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
     }
 
-    private fun handleIncomingProto(msgId: Int, b64: String) {
+    private fun handleIncomingProto(
+        msgId: Int, b64: String, tracker: GameStateTracker = gameStateTracker,
+        runner: AutoBattleRunner = autoBattleRunner
+    ) {
         if (!::gameStateTracker.isInitialized || b64.isEmpty()) return
         try {
             val bytes = Base64.decode(b64, Base64.DEFAULT)
             if (bytes.isEmpty()) return
-            gameStateTracker.onProtoPacket(msgId, bytes)
+            tracker.onProtoPacket(msgId, bytes)
             if (::autoBattleRunner.isInitialized) {
-                autoBattleRunner.onProtoEvent(msgId)
+                runner.onProtoEvent(msgId)
             }
         } catch (_: Throwable) {
         }
     }
 
-    private inner class KurisuteBridge {
+    private inner class KurisuteBridge(
+        private val tracker: GameStateTracker, private val runner: AutoBattleRunner
+    ) {
         @JavascriptInterface
         fun onProto(msgId: Int, b64: String) {
-            handleIncomingProto(msgId, b64)
+            handleIncomingProto(msgId, b64, tracker, runner)
         }
     }
 
@@ -1933,7 +2013,7 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         stopNetSpeedSampler()
-        CookieManager.getInstance().flush()
+        activeCookies?.flush()
         webView?.evaluateJavascript(
             "window.__kurisuteBroadcast && window.__kurisuteBroadcast({__kurisute:true,type:'bg',isBackground:true});",
             null
